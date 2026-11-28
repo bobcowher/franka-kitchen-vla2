@@ -75,6 +75,7 @@ class Agent:
                  lora_rank=16,
                  max_buffer_size=100000,
                  grad_accum_steps=1,
+                 done_grad_scale=0.1,
                  camera_jitter_copies=0,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
@@ -125,7 +126,8 @@ class Agent:
         self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
                                        num_actions=num_actions,
                                        chunk_size=self.chunk_size,
-                                       lora_rank=lora_rank)
+                                       lora_rank=lora_rank,
+                                       done_grad_scale=done_grad_scale)
         self.reset_policy()
 
         # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.
@@ -196,7 +198,7 @@ class Agent:
         loss = arm_loss + self.gripper_weight * gripper_loss
         done_loss = self._done_loss(done_logits, states["row"])
 
-        # The done head reads detached features, so its loss only reaches its own weights.
+        # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.
         ((loss + done_loss) / self.grad_accum_steps).backward()
         return loss.item(), arm_loss.item(), gripper_loss.item(), done_loss.item()
 
