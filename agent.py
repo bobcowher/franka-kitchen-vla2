@@ -74,7 +74,9 @@ class Agent:
                  done_learning_rate=3e-4,
                  lora_rank=16,
                  max_buffer_size=100000,
-                 camera_jitter_copies=0):
+                 camera_jitter_copies=0,
+                 joint_offset_deg=3.0,
+                 finger_offset_mm=1.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -97,10 +99,14 @@ class Agent:
 
         env = make_kitchen_env([EVAL_TASKS[0]], "rgb_array", self.max_episode_steps, self.image_size)
         num_actions = env.action_space.shape[0]
+        n_joints = env.observation_space["joint_pos"].shape[0]
+        # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
+        joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
         self.dataset = Dataset(max_size=max_buffer_size,
                                image_size=self.image_size,
                                n_actions=num_actions,
-                               n_joints=env.observation_space["joint_pos"].shape[0])
+                               n_joints=n_joints,
+                               joint_offset=joint_offset)
         env.close()
 
         if not eval:
