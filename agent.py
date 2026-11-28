@@ -74,6 +74,7 @@ class Agent:
                  done_learning_rate=3e-4,
                  lora_rank=16,
                  max_buffer_size=100000,
+                 grad_accum_steps=1,
                  camera_jitter_copies=0,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
@@ -94,6 +95,7 @@ class Agent:
         self.done_window = done_window  # env steps after the first reward in which a stop counts as on time
         self.lora_rank = lora_rank  # adapter rank on every attention and MLP projection
 
+        self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         self.max_episode_steps = 400  # longest demo on file is 314; a policy still going at 400 has failed
         self.image_size = frames.VLM_SIZE  # matches the processor, so it skips resizing
 
@@ -157,28 +159,12 @@ class Agent:
             lr = self.learning_rate * self._lr_factor(epoch, epochs)
             self.optimizer.param_groups[0]["lr"] = lr
 
-            states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size)
-           
-            images, joint_pos = self.process_observation(states)
-
-            actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 9)
-            action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
-
-            pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
-
-            arm_loss     = masked_mse(pred_actions[..., :7], actions[..., :7], action_mask)
-            gripper_loss = masked_mse(pred_actions[..., 7:], actions[..., 7:], action_mask)
-
-            loss = arm_loss + self.gripper_weight * gripper_loss
-            done_loss = self._done_loss(done_logits, states["row"])
-
             self.optimizer.zero_grad()
-
-            # The done head reads detached features, so its loss only reaches its own weights.
-            (loss + done_loss).backward()
-
+            losses = np.zeros(4)
+            for _ in range(self.grad_accum_steps):
+                losses += self._micro_step(batch_size // self.grad_accum_steps)
             self.optimizer.step()
-            done_loss = done_loss.item()
+            loss, arm_loss, gripper_loss, done_loss = losses / self.grad_accum_steps
 
             if(epoch % 10 == 0):
                 summary_writer.add_scalar("loss/action", loss, epoch)  # what the policy minimizes: arm + gripper_weight * gripper
@@ -188,7 +174,7 @@ class Agent:
                 summary_writer.add_scalar("optim/lr", lr, epoch)
 
             if(epoch % 100 == 0):
-                print(f"Epoch: {epoch} Loss: {loss.item()} Done loss: {done_loss:.4f}", flush=True)
+                print(f"Epoch: {epoch} Loss: {loss} Done loss: {done_loss:.4f}", flush=True)
                 self.vlm.save_the_model()
 
             if(epoch and epoch % 1000 == 0):
@@ -196,6 +182,23 @@ class Agent:
 
         self.vlm.save_the_model()
         self.eval(epochs, summary_writer, rollouts=self.final_eval_rollouts)
+
+    def _micro_step(self, batch_size):
+        """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
+        states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size)
+        images, joint_pos = self.process_observation(states)
+        actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 9)
+        action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
+
+        pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
+        arm_loss     = masked_mse(pred_actions[..., :7], actions[..., :7], action_mask)
+        gripper_loss = masked_mse(pred_actions[..., 7:], actions[..., 7:], action_mask)
+        loss = arm_loss + self.gripper_weight * gripper_loss
+        done_loss = self._done_loss(done_logits, states["row"])
+
+        # The done head reads detached features, so its loss only reaches its own weights.
+        ((loss + done_loss) / self.grad_accum_steps).backward()
+        return loss.item(), arm_loss.item(), gripper_loss.item(), done_loss.item()
 
     def _lr_factor(self, epoch, epochs):
         """Linear warmup over warmup_steps, then cosine decay to min_lr_fraction by the last epoch."""
