@@ -104,11 +104,10 @@ class Agent:
         env.close()
 
         if not eval:
-            self.dataset.load_data(path=data_path)
-            if camera_jitter_copies:
-                # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
-                jitter = CameraJitter(image_size=self.image_size)
-                self.dataset.add_camera_jitter(jitter, camera_jitter_copies)
+            # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
+            jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
+            self.dataset.load_data(path=data_path, jitter=jitter)
+            if jitter is not None:
                 jitter.close()
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
