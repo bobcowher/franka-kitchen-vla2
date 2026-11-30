@@ -10,8 +10,9 @@ import frames
 class CameraJitter:
     """Re-renders a demo from its stored qpos (exact replay) with the scene camera moved, one pose per episode."""
 
-    def __init__(self, image_size=frames.VLM_SIZE, render_size=frames.RENDER_SIZE,
+    def __init__(self, copies=2, image_size=frames.VLM_SIZE, render_size=frames.RENDER_SIZE,
                  azimuth=20.0, elevation=8.0, distance=0.3, lookat=0.06, seed=0):
+        self.copies = copies  # re-rendered copies of each demo, each from its own pose
         self.image_size = image_size
         # Uniform half-widths around the recorded pose: degrees, degrees, metres, metres per lookat axis.
         self.azimuth = azimuth
