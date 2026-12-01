@@ -10,11 +10,18 @@ from torchinfo import summary
 # Per-joint min/max over the dataset; fingers (last two) span only 0-0.049 m, so each joint is binned to its own range.
 JOINT_MIN = torch.tensor([-2.9014, -1.7744, -2.3526, -3.0786, -0.7136, -0.0261, -0.0030, -0.0026, -0.0027])
 JOINT_MAX = torch.tensor([ 2.2670, -0.9490,  2.5636, -0.3810,  1.5339,  2.1493,  2.5794,  0.0489,  0.0428])
+# Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
+DONE_INPUT = "image_and_prompt"
+
+
+def scale_grad(x, scale):
+    """Identity forward; backward passes scale times the gradient."""
+    return x.detach() + scale * (x - x.detach())
 
 
 class VisionLanguageModel:
 
-    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32):
+    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1):
 
         torch.manual_seed(123)
 
@@ -22,6 +29,8 @@ class VisionLanguageModel:
         self.config = vlm_config
         self.num_actions = num_actions
         self.chunk_size = chunk_size
+        # Share of done's gradient that reaches the LoRA; 0.0 starved microwave of door-angle features (run 149), 0.1 fixed it (151).
+        self.done_grad_scale = done_grad_scale
         self.processor = AutoProcessor.from_pretrained(
                 self.config["model_id"],
                 revision=self.config["revision"]
@@ -67,7 +76,7 @@ class VisionLanguageModel:
                      if param.requires_grad}
 
         os.makedirs(os.path.dirname(checkpoint_path) or ".", exist_ok=True)
-        torch.save({"revision": self.config["revision"], "trainable": trainable}, checkpoint_path)
+        torch.save({"revision": self.config["revision"], "done_input": DONE_INPUT, "trainable": trainable}, checkpoint_path)
         print(f"Saved model checkpoint at {checkpoint_path}")
 
 
@@ -81,6 +90,10 @@ class VisionLanguageModel:
             raise ValueError(
                 f"{checkpoint_path} was trained on revision {checkpoint['revision']}, "
                 f"but this model is {self.config['revision']}")
+        if checkpoint.get("done_input") != DONE_INPUT:
+            raise ValueError(
+                f"{checkpoint_path} trained done on {checkpoint.get('done_input', 'the joint-text pass')}, "
+                f"but this model feeds it {DONE_INPUT}")
 
         # strict=False because the frozen params are missing by design.
         result = self.model.load_state_dict(checkpoint["trainable"], strict=False)
@@ -102,9 +115,17 @@ class VisionLanguageModel:
 
 
     def forward(self, images, prompts, joint_pos):
-        """Action chunks and done logits, both from one pass of the backbone."""
-        prompts = self._add_joint_state(prompts, joint_pos)
+        """Action chunks from image, prompt and joints; done logits from a second pass without the joints."""
+        outputs = self._backbone(images, self._add_joint_state(prompts, joint_pos))
+        actions = outputs.logits[:, -1, :].float().view(len(prompts), self.chunk_size, self.num_actions)
+        # Done never sees the joint text, so it has to read the scene rather than the arm pose (probe 4, run 151).
+        features = self._backbone(images, prompts).hidden_states[-1][:, -1, :]
+        done = self.model.done_head(scale_grad(features, self.done_grad_scale)).squeeze(-1)
+        return actions, done
 
+
+    def _backbone(self, images, prompts):
+        """One pass of the VLM over image + prompt; returns the HF outputs with hidden states."""
         text_batch = []
 
         for prompt in prompts:
@@ -131,12 +152,7 @@ class VisionLanguageModel:
 
         # Runs matmuls in bf16 so the fp32 and bf16 layers can mix; gradients still land on fp32 weights.
         with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16):
-            outputs = self.model(**inputs, output_hidden_states=True)
-
-        actions = outputs.logits[:, -1, :].float().view(len(prompts), self.chunk_size, self.num_actions)
-        # detach keeps done's loss from reaching the backbone, so it can't disturb the action weights.
-        done = self.model.done_head(outputs.hidden_states[-1][:, -1, :].detach()).squeeze(-1)
-        return actions, done
+            return self.model(**inputs, output_hidden_states=True)
 
 
     @torch.no_grad
