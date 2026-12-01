@@ -34,8 +34,10 @@ class Dataset():
     768 KiB at 512, 588 KiB at 448, 147 KiB at 224, 48 KiB at 128.
     """
 
-    def __init__(self, max_size, image_size, n_actions, n_joints):
+    def __init__(self, max_size, image_size, n_actions, n_joints, joint_offset=0.0):
         self.mem_size = max_size
+        # Per-joint half-width of a uniform offset added to each sampled joint reading, so the policy tolerates zeroing error.
+        self.joint_offset = joint_offset
         self.mem_ctr = 0
         self.camera_scene_memory = np.zeros(
             (self.mem_size, image_size, image_size, 3), dtype=np.uint8)
@@ -148,10 +150,11 @@ class Dataset():
         steps = np.minimum(steps, episode_end - 1)  # masked steps still need a valid row to read
         action_mask &= self.action_ok_memory[steps]
 
+        joints = self.joint_pos_memory[batch]
         state = {
             # NHWC uint8, which is what the VLM processor takes as-is.
             "camera_scene": self.camera_scene_memory[batch],
-            "joint_pos": self.joint_pos_memory[batch],
+            "joint_pos": (joints + np.random.uniform(-self.joint_offset, self.joint_offset, joints.shape)).astype(np.float32),
             "row": batch,
         }
 
