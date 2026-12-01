@@ -163,7 +163,7 @@ class Agent:
             self.optimizer.zero_grad()
             losses = np.zeros(4)
             for _ in range(self.grad_accum_steps):
-                losses += self._micro_step(batch_size // self.grad_accum_steps)
+                losses += self._get_microbatch_loss(batch_size // self.grad_accum_steps)
             self.optimizer.step()
             loss, arm_loss, gripper_loss, done_loss = losses / self.grad_accum_steps
 
@@ -184,7 +184,7 @@ class Agent:
         self.vlm.save_the_model()
         self.eval(epochs, summary_writer, rollouts=self.final_eval_rollouts)
 
-    def _micro_step(self, batch_size):
+    def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
         states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size)
         images, joint_pos = self.process_observation(states)
