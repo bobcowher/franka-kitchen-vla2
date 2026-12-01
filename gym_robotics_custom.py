@@ -5,7 +5,7 @@ import mujoco
 import numpy as np
 from gymnasium import ObservationWrapper, Wrapper, spaces
 from gymnasium_robotics.envs.franka_kitchen.kitchen_env import OBS_ELEMENT_GOALS, OBS_ELEMENT_INDICES
-import frames
+from franka_kitchen_data import frames
 from tasks import CLOSE_TASKS, TASKS
 
 

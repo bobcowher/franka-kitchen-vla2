@@ -19,9 +19,9 @@ from gym_robotics_custom import make_kitchen_env, make_test_env
 
 from torch.utils.tensorboard import SummaryWriter
 
-import frames
-from camera_jitter import CameraJitter
-from dataset import Dataset
+from franka_kitchen_data import frames
+from franka_kitchen_data.camera_jitter import CameraJitter
+from franka_kitchen_data.dataset import Dataset
 from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
