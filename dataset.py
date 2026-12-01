@@ -98,7 +98,7 @@ class Dataset():
 
         elapsed = time.time() - start
 
-        print(f"Loaded {total} steps from {path} in {elapsed:.1f}s, {self.mem_ctr} in all")
+        print(f"Loaded {total} rows from {path} in {elapsed:.1f}s, {self.mem_ctr} in all")
 
     def _copy_episode(self, index, first, camera):
         """Write the episode starting at row first again at index, with new frames; return the row one past it."""
