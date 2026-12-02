@@ -24,3 +24,6 @@ tokenizers==0.23.3
 huggingface_hub==2.4.0
 safetensors==0.8.0
 accelerate==1.15.0
+
+# Dataset reader, camera jitter and frames. Full hash: Beekeeper pip needs it.
+franka-kitchen-data @ git+https://github.com/bobcowher/franka-kitchen-data.git@a889afa37893bcc58ffd499b768be141439e0ae9
