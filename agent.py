@@ -23,6 +23,7 @@ from franka_kitchen_data import frames
 from franka_kitchen_data.camera_jitter import CameraJitter
 from franka_kitchen_data.dataset import Dataset
 from vlm import VisionLanguageModel
+from wrist_camera import WristJitter, WristMount, load_wrist_data
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
@@ -77,6 +78,7 @@ class Agent:
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
                  camera_jitter_copies=0,
+                 wrist_fovy=None,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
@@ -99,6 +101,8 @@ class Agent:
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         self.max_episode_steps = 400  # longest demo on file is 314; a policy still going at 400 has failed
         self.image_size = frames.VLM_SIZE  # matches the processor, so it skips resizing
+        # Degrees of a camera bolted above the hand, which replaces the workspace view everywhere; None keeps the workspace view.
+        self.wrist = WristMount(wrist_fovy) if wrist_fovy is not None else None
 
         env = make_kitchen_env([EVAL_TASKS[0]], "rgb_array", self.max_episode_steps, self.image_size)
         num_actions = env.action_space.shape[0]
@@ -113,11 +117,16 @@ class Agent:
         env.close()
 
         if not eval:
-            # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
-            jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
-            self.dataset.load_data(path=data_path, jitter=jitter)
-            if jitter is not None:
+            if self.wrist is not None:
+                jitter = WristJitter(self.wrist, copies=camera_jitter_copies, image_size=self.image_size)
+                load_wrist_data(self.dataset, data_path, jitter)
                 jitter.close()
+            else:
+                # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
+                jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
+                self.dataset.load_data(path=data_path, jitter=jitter)
+                if jitter is not None:
+                    jitter.close()
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
@@ -296,7 +305,7 @@ class Agent:
 
         reached: the task completed at some step, whether or not the policy had already
         stopped. No homing: it comes after the stop, and has its own paired test."""
-        env = make_test_env(task, render_mode, self.max_episode_steps, self.image_size)
+        env = make_test_env(task, render_mode, self.max_episode_steps, self.image_size, wrist=self.wrist)
         obs, _ = env.reset()
         default_prompt = CLOSE_PHRASES[task][0] if task in CLOSE_TASKS else TASKS[task]
         _, stop_at, at_stop, first_done = self.rollout(env, obs, prompt or default_prompt, watch=task)

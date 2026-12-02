@@ -71,10 +71,12 @@ class VLAObservationWrapper(ObservationWrapper):
     left out: the policy reads the scene from the image and the task from the prompt.
     """
 
-    def __init__(self, env, image_size, render_size=frames.RENDER_SIZE):
+    def __init__(self, env, image_size, render_size=frames.RENDER_SIZE, wrist=None):
         super().__init__(env)
         frames.validate(render_size, image_size)  # fail here, not on the first step
         self.image_size = image_size
+        # A WristMount replaces the free camera with one bolted above the hand.
+        self.camera_id = wrist.attach(env.unwrapped.model) if wrist is not None else -1
         # The action is one velocity per joint, so its width is the joint count.
         self.n_joints = env.action_space.shape[0]
         self._set_render_size(env.unwrapped, render_size)
@@ -97,7 +99,7 @@ class VLAObservationWrapper(ObservationWrapper):
 
     def observation(self, observation):
         # Offscreen through a second viewer, so this works while render_mode='human' drives a window.
-        self._renderer.camera_id = -1  # free camera, the view the human window shows
+        self._renderer.camera_id = self.camera_id  # -1 is the free camera, the view the human window shows
         frame = self._renderer.render("rgb_array")
         return {
             "camera_scene": frames.resize(frame, self.image_size),
@@ -212,28 +214,28 @@ class CloseTaskWrapper(Wrapper):
         return obs, reward, terminated, truncated, info
 
 
-def make_kitchen_env(tasks, render_mode, max_episode_steps, image_size, **kitchen_args):
+def make_kitchen_env(tasks, render_mode, max_episode_steps, image_size, wrist=None, **kitchen_args):
     """FrankaKitchen with held setpoints and VLA observations; real-time pacing when a window shows it."""
     env = gym.make("FrankaKitchen-v1", max_episode_steps=max_episode_steps,
                    tasks_to_complete=tasks, render_mode=render_mode, **kitchen_args)
     if render_mode == "human":
         env = RealTimeWrapper(env)
     env = HeldSetpointWrapper(env)
-    return VLAObservationWrapper(env, image_size=image_size)
+    return VLAObservationWrapper(env, image_size=image_size, wrist=wrist)
 
 
-def make_session_env(render_mode, max_episode_steps, image_size):
+def make_session_env(render_mode, max_episode_steps, image_size, wrist=None):
     """An env for many commands in a row: it never ends on success and tracks every task."""
-    env = make_kitchen_env(list(TASKS), render_mode, max_episode_steps, image_size,
+    env = make_kitchen_env(list(TASKS), render_mode, max_episode_steps, image_size, wrist=wrist,
                            terminate_on_tasks_completed=False, remove_task_when_completed=False)
     return ArmHomeWrapper(env)
 
 
-def make_test_env(task, render_mode, max_episode_steps, image_size, close_band_fraction=0.2):
+def make_test_env(task, render_mode, max_episode_steps, image_size, close_band_fraction=0.2, wrist=None):
     """A session env for one test rollout; a CLOSE_TASKS task starts with its cabinet open.
 
     close_band_fraction: a close task is done within this fraction of the door's span from shut."""
-    env = make_session_env(render_mode, max_episode_steps, image_size)
+    env = make_session_env(render_mode, max_episode_steps, image_size, wrist=wrist)
     if task in CLOSE_TASKS:
         env = CloseTaskWrapper(env, CLOSE_TASKS[task], close_band_fraction)
     return env
