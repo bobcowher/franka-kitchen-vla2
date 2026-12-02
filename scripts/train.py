@@ -1,4 +1,4 @@
-"""Experiment only: wrist camera vs workspace view, no jitter. Env: TASK_DIRS (colon-separated), WRIST_FOVY (degrees; unset = workspace)."""
+"""Experiment only: wrist camera vs workspace view, no jitter. Env: TASK_DIRS (colon-separated), WRIST_FOVY (degrees; unset = workspace), CHECKPOINT_URL (runs eval_mount.py instead)."""
 import glob
 import os
 import sys
@@ -6,6 +6,12 @@ from pathlib import Path
 
 # Make the project root importable when run as scripts/<name>.py
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Experiment branch only: Beekeeper launches train.py, so a CHECKPOINT_URL makes it the mount-error eval instead.
+if "CHECKPOINT_URL" in os.environ:
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().parent / "eval_mount.py"), run_name="__main__")
+    sys.exit()
 
 from agent import Agent
 from franka_kitchen_data.dataset import _open
