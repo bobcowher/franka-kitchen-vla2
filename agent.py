@@ -1,3 +1,4 @@
+import glob
 import os
 
 # MuJoCo picks its GL backend at import time and defaults to GLFW, which needs
@@ -21,7 +22,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from franka_kitchen_data import frames
 from franka_kitchen_data.camera_jitter import CameraJitter
-from franka_kitchen_data.dataset import Dataset
+from franka_kitchen_data.dataset import Dataset, _open
 from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
@@ -51,6 +52,15 @@ def git_label():
     return f"{git('branch', '--show-current') or 'detached'}_{git('rev-parse', '--short', 'HEAD') or 'nogit'}"
 
 
+def _count_steps(path):
+    """Total demonstration steps across all npz shards under path."""
+    total = 0
+    for filename in sorted(glob.glob(os.path.join(path, "**", "*.npz"), recursive=True)):
+        with _open(filename) as data:
+            total += len(data["action"])
+    return total
+
+
 # Chunks near a demo's end run past it; mask zeroes those steps so the arm isn't taught to keep moving after the demo stops.
 def masked_mse(pred, target, mask):
     per_step = ((pred - target) ** 2).mean(dim=-1)
@@ -74,7 +84,7 @@ class Agent:
                  done_learning_rate=3e-4,
                  lora_rank=16,
                  vision_lora=False,
-                 max_buffer_size=100000,
+                 max_buffer_size=None,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
                  camera_jitter_copies=0,
@@ -107,6 +117,9 @@ class Agent:
         n_joints = env.observation_space["joint_pos"].shape[0]
         # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
         joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
+        if max_buffer_size is None:
+            # Exact fit for data_path (and any jitter copies); eval-only agents need no frame buffer.
+            max_buffer_size = 1 if eval else max(1, _count_steps(data_path) * (camera_jitter_copies + 1))
         self.dataset = Dataset(max_size=max_buffer_size,
                                image_size=self.image_size,
                                n_actions=num_actions,
