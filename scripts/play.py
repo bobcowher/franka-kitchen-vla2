@@ -20,7 +20,7 @@ def wait_for_line(env):
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--checkpoint", default="checkpoints/franka-kitchen-vla2-42-smolvlm2-step5000.pth")
+parser.add_argument("--checkpoint", default="checkpoints/smolvlm2.pth")
 args = parser.parse_args()
 
 agent = Agent(eval=True, max_buffer_size=1)  # no data loaded, so no 100k-frame buffer

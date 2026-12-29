@@ -6,9 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent import Agent
 
-# 2 camera-jittered copies of every demo; 3x the rows needs ~2x the steps for the done head to catch up.
-# grad_accum 2: the done pass's gradient takes batch 64 to 24.8 GiB, over the 3090's 24 GB.
-agent = Agent(camera_jitter_copies=2, grad_accum_steps=2)
+# grad_accum 2: the done pass's gradient takes batch 64 to 24.8 GiB, over a 24 GB GPU.
+# Pass camera_jitter_copies=2 (and epochs=10000) for camera-pose robustness on v2 shards.
+agent = Agent(grad_accum_steps=2)
 
-agent.train(epochs=10000, batch_size=64)
+agent.train(epochs=5000, batch_size=64)
 
