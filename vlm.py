@@ -55,7 +55,7 @@ class VisionLanguageModel:
 
         add_lora(self.model.model.text_model, text_lora, lora_rank, lora_alpha)
         add_lora(self.model.model.vision_model, vision_lora, lora_rank, lora_alpha)
-        add_lora(self.model.model.vision_model, connector_lora, lora_rank, lora_alpha)
+        add_lora(self.model.model.connector, connector_lora, lora_rank, lora_alpha)
 
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
@@ -126,12 +126,13 @@ class VisionLanguageModel:
         outputs = self._backbone(images, self._add_joint_state(prompts, joint_pos))
         actions = outputs.logits[:, -1, :].float().view(len(prompts), self.chunk_size, self.num_actions)
         # Done never sees the joint text, so it has to read the scene rather than the arm pose (probe 4, run 151).
-        features = self._backbone(images, prompts).hidden_states[-1][:, -1, :]
+        # Reuse the first pass's vision+connector features so SigLIP runs once per batch instead of twice.
+        features = self._backbone(images, prompts, image_features=outputs.image_hidden_states).hidden_states[-1][:, -1, :]
         done = self.model.done_head(scale_grad(features, self.done_grad_scale)).squeeze(-1)
         return actions, done
 
 
-    def _backbone(self, images, prompts):
+    def _backbone(self, images, prompts, image_features=None):
         """One pass of the VLM over image + prompt; returns the HF outputs with hidden states."""
         text_batch = []
 
@@ -155,7 +156,13 @@ class VisionLanguageModel:
 
         inputs = self.processor(text=text_batch, images=image_batch, return_tensors="pt", padding=True, do_image_splitting=False,
                                 do_resize=False)
-        inputs = inputs.to(self.device, dtype=self.model.dtype)
+        if image_features is not None:
+            inputs.pop("pixel_values")
+            inputs.pop("pixel_attention_mask", None)
+            inputs = inputs.to(self.device)
+            inputs["mm_encoder_outputs"] = {"image": image_features}
+        else:
+            inputs = inputs.to(self.device, dtype=self.model.dtype)
 
         # Runs matmuls in bf16 so the fp32 and bf16 layers can mix; gradients still land on fp32 weights.
         with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16):
