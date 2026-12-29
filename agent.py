@@ -73,6 +73,7 @@ class Agent:
                  done_window=20,
                  done_learning_rate=3e-4,
                  lora_rank=16,
+                 vision_lora=False,
                  max_buffer_size=100000,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
@@ -126,7 +127,8 @@ class Agent:
                                        num_actions=num_actions,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
-                                       done_grad_scale=done_grad_scale)
+                                       done_grad_scale=done_grad_scale,
+                                       vision_lora=vision_lora)
         self.reset_policy()
 
         # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.

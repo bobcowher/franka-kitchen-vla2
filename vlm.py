@@ -12,6 +12,10 @@ JOINT_MIN = torch.tensor([-2.9014, -1.7744, -2.3526, -3.0786, -0.7136, -0.0261, 
 JOINT_MAX = torch.tensor([ 2.2670, -0.9490,  2.5636, -0.3810,  1.5339,  2.1493,  2.5794,  0.0489,  0.0428])
 # Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
 DONE_INPUT = "image_and_prompt"
+# The linear layers LoRA wraps: every attention and MLP projection of each part.
+TEXT_LORA = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+VISION_LORA = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
+CONNECTOR_LORA = ("proj",)
 
 
 def scale_grad(x, scale):
@@ -21,7 +25,7 @@ def scale_grad(x, scale):
 
 class VisionLanguageModel:
 
-    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1):
+    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1, vision_lora=False):
 
         torch.manual_seed(123)
 
@@ -48,15 +52,9 @@ class VisionLanguageModel:
         for param in self.model.parameters():
             param.requires_grad = False
 
-        # Adding LoRA(Low Rank Adaptation) to the model
-        text_lora = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
-        vision_lora = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
-        connector_lora = ("proj",)
-
-        add_lora(self.model.model.text_model, text_lora, lora_rank, lora_alpha)
-        add_lora(self.model.model.vision_model, vision_lora, lora_rank, lora_alpha)
-        add_lora(self.model.model.connector, connector_lora, lora_rank, lora_alpha)
-
+        # After the freeze, so the new adapters are the only trainable weights in the backbone; the rest stays frozen bf16.
+        self.lora_rank, self.lora_alpha = lora_rank, lora_alpha
+        add_lora(self.model.model.text_model, TEXT_LORA, lora_rank, lora_alpha)
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
         self.model.lm_head = RobotControlOutputHead(vla_output_dim=self.config["emb_dim"],
@@ -66,11 +64,23 @@ class VisionLanguageModel:
         self.model.done_head = DoneHead(vla_output_dim=self.config["emb_dim"], 
                                         hidden_dim=done_hidden_dim)
 
+        # Last, so the text adapters and heads start from the same random weights with or without it.
+        self.vision_lora = False
+        if vision_lora:
+            self._add_vision_lora()
+
         self.model.to(self.device)
 
         self.checkpoint_path = "checkpoints/smolvlm2.pth"
 
         summary(self.model, depth=2) 
+
+
+    def _add_vision_lora(self):
+        """Adapters on the vision encoder and the connector that hands its features to the text model."""
+        add_lora(self.model.model.vision_model, VISION_LORA, self.lora_rank, self.lora_alpha)
+        add_lora(self.model.model.connector, CONNECTOR_LORA, self.lora_rank, self.lora_alpha)
+        self.vision_lora = True
 
 
     def save_the_model(self, checkpoint_path=None):
@@ -102,8 +112,20 @@ class VisionLanguageModel:
                 f"{checkpoint_path} trained done on {checkpoint.get('done_input', 'the joint-text pass')}, "
                 f"but this model feeds it {DONE_INPUT}")
 
+        # One model can load both text-only and vision-LoRA checkpoints: vision adapters are added when the
+        # checkpoint has them, or zeroed (matching the frozen pretrained encoder) when it doesn't.
+        trainable = dict(checkpoint["trainable"])
+        in_vision = ("model.vision_model.", "model.connector.")
+        if any(name.startswith(in_vision) for name in trainable):
+            if not self.vision_lora:
+                self._add_vision_lora()
+                self.model.to(self.device)
+        elif self.vision_lora:
+            trainable.update({name: torch.zeros_like(param) for name, param in self.model.named_parameters()
+                              if param.requires_grad and name.startswith(in_vision)})
+
         # strict=False because the frozen params are missing by design.
-        result = self.model.load_state_dict(checkpoint["trainable"], strict=False)
+        result = self.model.load_state_dict(trainable, strict=False)
         if result.unexpected_keys:
             raise ValueError(
                 f"{checkpoint_path} has parameters this model does not: "
