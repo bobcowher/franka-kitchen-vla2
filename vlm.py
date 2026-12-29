@@ -48,8 +48,15 @@ class VisionLanguageModel:
         for param in self.model.parameters():
             param.requires_grad = False
 
-        # After the freeze, so the new adapters are the only trainable weights in the text model; the backbone stays frozen bf16.
-        add_lora(self.model.model.text_model, lora_rank, lora_alpha)
+        # Adding LoRA(Low Rank Adaptation) to the model
+        text_lora = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+        vision_lora = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
+        connector_lora = ("proj",)
+
+        add_lora(self.model.model.text_model, text_lora, lora_rank, lora_alpha)
+        add_lora(self.model.model.vision_model, vision_lora, lora_rank, lora_alpha)
+        add_lora(self.model.model.vision_model, connector_lora, lora_rank, lora_alpha)
+
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
         self.model.lm_head = RobotControlOutputHead(vla_output_dim=self.config["emb_dim"],
@@ -180,12 +187,11 @@ class LoRALinear(nn.Module):
         return self.base(x) + self.up(self.down(x)) * self.scale
 
 
-def add_lora(text_model, rank, alpha):
-    """Adapters on every attention and MLP projection; everything else in the text model stays frozen."""
-    for layer in text_model.layers:
-        for parent, names in ((layer.self_attn, ("q_proj", "k_proj", "v_proj", "o_proj")),
-                              (layer.mlp, ("gate_proj", "up_proj", "down_proj"))):
-            for name in names:
+def add_lora(module, names, rank, alpha):
+    """Adapters on every linear layer in module with one of these names; everything else in it stays frozen."""
+    for parent in list(module.modules()):
+        for name in names:
+            if isinstance(getattr(parent, name, None), nn.Linear):
                 setattr(parent, name, LoRALinear(getattr(parent, name), rank, alpha))
 
 
