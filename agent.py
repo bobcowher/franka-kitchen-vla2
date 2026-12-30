@@ -14,7 +14,7 @@ import math
 import datetime
 import subprocess
 from torch.optim.adam import Adam
-from gym_robotics_custom import make_kitchen_env, make_test_env
+from gym_robotics_custom import make_test_env
 
 
 from torch.utils.tensorboard import SummaryWriter
@@ -26,20 +26,6 @@ from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
-
-EVAL_TASKS = ["microwave", "hinge cabinet", "top burner"]
-# How a rollout's first stop went. Deployment succeeds on on_time and late: the task was complete when the policy stopped.
-STOPS = (
-    "on_time",     # complete at the stop, within done_window steps of the first reward
-    "late",        # complete at the stop, but later than that
-    "undone",      # stopped after the task completed, by which time it no longer was
-    "early",       # stopped before the task completed; it completed afterwards
-    "never",       # completed, never stopped
-    "false_stop",  # stopped, never completed
-    "none",        # never completed, never stopped
-)
-DEPLOYED_SUCCESS = ("on_time", "late")
-
 
 def git(*args):
     """A git command's stdout, or "" if git fails."""
@@ -58,6 +44,24 @@ def masked_mse(pred, target, mask):
 
 
 class Agent:
+
+    # Franka Panda has 7 arm joints and 2 finger joints (9 joint positions and 9 velocity actions).
+    n_arm_joints = 7
+    n_gripper_joints = 2
+    n_joints = n_arm_joints + n_gripper_joints
+
+    eval_tasks = ["microwave", "hinge cabinet", "top burner"]
+    # How a rollout's first stop went. Deployment succeeds on on_time and late: the task was complete when the policy stopped.
+    stops = (
+        "on_time",     # complete at the stop, within done_window steps of the first reward
+        "late",        # complete at the stop, but later than that
+        "undone",      # stopped after the task completed, by which time it no longer was
+        "early",       # stopped before the task completed; it completed afterwards
+        "never",       # completed, never stopped
+        "false_stop",  # stopped, never completed
+        "none",        # never completed, never stopped
+    )
+    deployed_success = ("on_time", "late")
 
     def __init__(self, eval=False, data_path="dataset",
                  learning_rate=0.0001,
@@ -99,18 +103,15 @@ class Agent:
         self.max_episode_steps = 400  # longest demo on file is 314; a policy still going at 400 has failed
         self.image_size = frames.VLM_SIZE  # matches the processor, so it skips resizing
 
-        env = make_kitchen_env([EVAL_TASKS[0]], "rgb_array", self.max_episode_steps, self.image_size)
-        num_actions = env.action_space.shape[0]
-        n_joints = env.observation_space["joint_pos"].shape[0]
-        # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
-        joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
+        # Random joint-reading offset per sample so the policy tolerates small calibration/zeroing error.
+        joint_offset = np.r_[np.full(self.n_arm_joints, np.radians(joint_offset_deg)),
+                             np.full(self.n_gripper_joints, finger_offset_mm / 1000)]
         # Cap training at 100k rows so an oversized folder fails before swapping; eval-only agents need no frame buffer.
         self.dataset = Dataset(max_size=1 if eval else 100000,
                                image_size=self.image_size,
-                               n_actions=num_actions,
-                               n_joints=n_joints,
+                               n_actions=self.n_joints,
+                               n_joints=self.n_joints,
                                joint_offset=joint_offset)
-        env.close()
 
         if not eval:
             # Extra copies of every demo seen from a moved camera.
@@ -124,7 +125,7 @@ class Agent:
         
         joint_bounds = self.dataset.joint_bounds() if not eval and self.dataset.mem_ctr else None
         self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
-                                       num_actions=num_actions,
+                                       num_actions=self.n_joints,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
                                        done_grad_scale=done_grad_scale,
@@ -194,8 +195,8 @@ class Agent:
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
 
         pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
-        arm_loss     = masked_mse(pred_actions[..., :7], actions[..., :7], action_mask)
-        gripper_loss = masked_mse(pred_actions[..., 7:], actions[..., 7:], action_mask)
+        arm_loss     = masked_mse(pred_actions[..., :self.n_arm_joints], actions[..., :self.n_arm_joints], action_mask)
+        gripper_loss = masked_mse(pred_actions[..., self.n_arm_joints:], actions[..., self.n_arm_joints:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss
         done_loss = self._done_loss(done_logits, states["row"])
 
@@ -223,19 +224,19 @@ class Agent:
         rollouts = rollouts or self.eval_rollouts
         rows = []  # (wording, task, reached, stop), one per rollout
         for wording, phrases in (("train", TASK_PHRASES), ("heldout", HELDOUT_PHRASES)):
-            for task in EVAL_TASKS:
+            for task in self.eval_tasks:
                 cell = [self.test(task, phrases[task][i % len(phrases[task])]) for i in range(rollouts)]
                 counts = {"reached": sum(reached for reached, _ in cell)}
-                counts.update({s: sum(stop == s for _, stop in cell) for s in STOPS})
+                counts.update({s: sum(stop == s for _, stop in cell) for s in self.stops})
                 print(f"  eval {wording} {task}: {counts}", flush=True)
                 rows += [(wording, task, reached, stop) for reached, stop in cell]
 
         # TensorBoard gets totals; per-cell detail (early, late, ...) is in the printout above.
         groups = [("all", rows), ("heldout_wording", [r for r in rows if r[0] == "heldout"])]
-        groups += [(task.replace(" ", "_"), [r for r in rows if r[1] == task]) for task in EVAL_TASKS]
+        groups += [(task.replace(" ", "_"), [r for r in rows if r[1] == task]) for task in self.eval_tasks]
         for name, picked in groups:
             summary_writer.add_scalar(f"eval_success/{name}", np.mean([r[2] for r in picked]), epoch)
-            summary_writer.add_scalar(f"eval_stop/{name}", np.mean([r[3] in DEPLOYED_SUCCESS for r in picked]), epoch)
+            summary_writer.add_scalar(f"eval_stop/{name}", np.mean([r[3] in self.deployed_success for r in picked]), epoch)
 
     def reset_policy(self):
         """Forget any queued actions; call at the start of every episode."""
@@ -287,14 +288,14 @@ class Agent:
         obs, stop_at, at_stop, _ = self.rollout(env, obs, prompt)
         for action in itertools.islice(env.home_actions(), env.max_steps):
             obs, _, _, _, info = env.step(action)
-        worst = np.abs(env.home - env.unwrapped.data.qpos[:9]).max()
+        worst = np.abs(env.home - env.unwrapped.data.qpos[:self.n_joints]).max()
         if worst >= env.tolerance:
             print(f"Homing gave up after {env.max_steps} steps, worst joint still {worst:.3f} rad off", flush=True)
         obs, _, _, _, info = env.step(np.zeros(env.action_space.shape[0]))
         return obs, stop_at is not None, at_stop, info["step_task_completions"]
 
     def test(self, task, prompt=None, render_mode="rgb_array"):
-        """One fresh-scene rollout in play.py's env and loop; returns (reached, one of STOPS).
+        """One fresh-scene rollout in play.py's env and loop; returns (reached, one of Agent.stops).
 
         reached: the task completed at some step, whether or not the policy had already
         stopped. No homing: it comes after the stop, and has its own paired test."""

@@ -6,7 +6,7 @@ from pathlib import Path
 # Make the project root importable when run as scripts/<name>.py
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agent import STOPS, Agent
+from agent import Agent
 from tasks import CLOSE_PHRASES
 
 parser = argparse.ArgumentParser()
@@ -20,5 +20,5 @@ agent.vlm.load_the_model(args.checkpoint)
 for task, phrases in CLOSE_PHRASES.items():
     cell = [agent.test(task, phrases[i % len(phrases)]) for i in range(args.rollouts)]
     counts = {"reached": sum(reached for reached, _ in cell)}
-    counts.update({s: sum(stop == s for _, stop in cell) for s in STOPS})
+    counts.update({s: sum(stop == s for _, stop in cell) for s in Agent.stops})
     print(f"{task}: {counts}", flush=True)
