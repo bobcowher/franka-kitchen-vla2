@@ -73,7 +73,6 @@ class Agent:
                  done_window=20,
                  done_learning_rate=3e-4,
                  lora_rank=16,
-                 max_buffer_size=100000,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
                  camera_jitter_copies=0,
@@ -105,7 +104,8 @@ class Agent:
         n_joints = env.observation_space["joint_pos"].shape[0]
         # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
         joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
-        self.dataset = Dataset(max_size=max_buffer_size,
+        # Cap training at 100k rows so an oversized folder fails before swapping; eval-only agents need no frame buffer.
+        self.dataset = Dataset(max_size=1 if eval else 100000,
                                image_size=self.image_size,
                                n_actions=num_actions,
                                n_joints=n_joints,
@@ -113,7 +113,7 @@ class Agent:
         env.close()
 
         if not eval:
-            # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
+            # Extra copies of every demo seen from a moved camera.
             jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
             self.dataset.load_data(path=data_path, jitter=jitter)
             if jitter is not None:
@@ -122,11 +122,13 @@ class Agent:
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
         
+        joint_bounds = self.dataset.joint_bounds() if not eval and self.dataset.mem_ctr else None
         self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
                                        num_actions=num_actions,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
-                                       done_grad_scale=done_grad_scale)
+                                       done_grad_scale=done_grad_scale,
+                                       joint_bounds=joint_bounds)
         self.reset_policy()
 
         # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.
