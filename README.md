@@ -28,11 +28,15 @@ Python 3.12 is recommended (`gymnasium-robotics` tightly constrains `mujoco`).
 #    then install the pinned dependencies:
 pip install -r requirements.txt
 
-# 2. (Optional) Pre-download SmolVLM2 weights into the local Hugging Face cache:
+# 2. Download the dataset from Hugging Face into dataset/ (~17 GB for all 5 tasks,
+#    or pass --tasks microwave for a 3.4 GB single-task subset):
+python scripts/download_dataset.py
+
+# 3. (Optional) Pre-download SmolVLM2 weights into the local Hugging Face cache:
 python scripts/setup_smolvlm2.py
 ```
 
-Place or symlink your v2 dataset shards (`.npz` + `.csv` produced by [franka-kitchen-data](https://github.com/bobcowher/franka-kitchen-data)) at `dataset/` in the repo root.
+The dataset is hosted at [robertcowher/franka-kitchen-vla-youtube-1.0](https://huggingface.co/datasets/robertcowher/franka-kitchen-vla-youtube-1.0) (313 v2 shards produced by [franka-kitchen-data](https://github.com/bobcowher/franka-kitchen-data)). You can also symlink an existing local shard folder at `dataset/`.
 
 ## Usage
 
@@ -77,5 +81,6 @@ pytest tests/
 | `scripts/play.py` | Interactive chained-command demo |
 | `scripts/test.py` | Single-task rollout CLI |
 | `scripts/eval_close.py` | Batch close-cabinet evaluation |
+| `scripts/download_dataset.py` | Downloads v2 dataset shards (all tasks or a `--tasks` subset) from Hugging Face |
 | `scripts/setup_smolvlm2.py` | Pre-downloads SmolVLM2 weights from Hugging Face |
 | `tests/test_pipeline.py` | Pytest suite covering dataset loading, LoRA gradients, cached vision pass, checkpoint roundtrip, LR schedule, and stop rules |
