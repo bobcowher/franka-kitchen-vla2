@@ -20,5 +20,5 @@ agent.vlm.load_the_model(args.checkpoint)
 for task, phrases in CLOSE_PHRASES.items():
     cell = [agent.test(task, phrases[i % len(phrases)]) for i in range(args.rollouts)]
     counts = {"reached": sum(reached for reached, _ in cell)}
-    counts.update({s: sum(stop == s for _, stop in cell) for s in Agent.STOPS})
+    counts.update({s: sum(stop == s for _, stop in cell) for s in Agent.stops})
     print(f"{task}: {counts}", flush=True)

@@ -15,9 +15,9 @@ def scale_grad(x, scale):
 class VisionLanguageModel:
 
     # The linear layers LoRA wraps: every attention and MLP projection across text, vision, and connector.
-    TEXT_LORA = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
-    VISION_LORA = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
-    CONNECTOR_LORA = ("proj",)
+    text_lora_targets = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+    vision_lora_targets = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
+    connector_lora_targets = ("proj",)
 
     def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1, joint_bounds=None):
 
@@ -53,9 +53,9 @@ class VisionLanguageModel:
             param.requires_grad = False
 
         # After the freeze, so the new adapters are the only trainable weights in the backbone; the rest stays frozen bf16.
-        add_lora(self.model.model.text_model, self.TEXT_LORA, lora_rank, lora_alpha)
-        add_lora(self.model.model.vision_model, self.VISION_LORA, lora_rank, lora_alpha)
-        add_lora(self.model.model.connector, self.CONNECTOR_LORA, lora_rank, lora_alpha)
+        add_lora(self.model.model.text_model, self.text_lora_targets, lora_rank, lora_alpha)
+        add_lora(self.model.model.vision_model, self.vision_lora_targets, lora_rank, lora_alpha)
+        add_lora(self.model.model.connector, self.connector_lora_targets, lora_rank, lora_alpha)
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
         self.model.lm_head = OutputHead(self.config["emb_dim"], num_actions * chunk_size, control_hidden_dim)
