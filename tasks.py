@@ -1,5 +1,3 @@
-import sys
-
 import numpy as np
 
 # The only seven tasks the env accepts; anything else raises at gym.make.
@@ -198,11 +196,3 @@ assert not {p for ps in CLOSE_TRAIN_PHRASES.values() for p in ps} & {p for ps in
 def sample_phrases(task_descriptions):
     """Swap each stored task description for a random synonymous phrase."""
     return [str(np.random.choice(_PHRASES_BY_DESCRIPTION[d])) for d in task_descriptions]
-
-
-def task_from_argv(argv):
-    """Task name from the command line, or exit listing the valid ones."""
-    name = argv[1].replace("_", " ") if len(argv) == 2 else ""
-    if name not in TASKS:
-        sys.exit(f"usage: {argv[0]} <task>\n\ntasks:\n  " + "\n  ".join(TASKS))
-    return name

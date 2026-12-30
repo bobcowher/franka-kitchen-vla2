@@ -28,7 +28,7 @@ class VisionLanguageModel:
         self.config = vlm_config
         self.num_actions = num_actions
         self.chunk_size = chunk_size
-        # Share of done's gradient that reaches the LoRA; 0.0 starved microwave of door-angle features (run 149), 0.1 fixed it (151).
+        # Share of done's gradient that flows back into the LoRA adapters (0.0 starves done of visual features; 1.0 pulls actions off target).
         self.done_grad_scale = done_grad_scale
         # Per-joint min/max from the training dataset; eval-only models restore them from the checkpoint.
         if joint_bounds is not None:
@@ -131,7 +131,7 @@ class VisionLanguageModel:
         """Action chunks from image, prompt and joints; done logits from a second pass without the joints."""
         outputs = self._backbone(images, self._add_joint_state(prompts, joint_pos))
         actions = outputs.logits[:, -1, :].float().view(len(prompts), self.chunk_size, self.num_actions)
-        # Done never sees the joint text, so it has to read the scene rather than the arm pose (probe 4, run 151).
+        # Done never sees the joint text, so it has to read the scene rather than memorizing the end-of-demo arm pose.
         # Reuse the first pass's vision+connector features so SigLIP runs once per batch instead of twice.
         features = self._backbone(images, prompts, image_features=outputs.image_hidden_states).hidden_states[-1][:, -1, :]
         done = self.model.done_head(scale_grad(features, self.done_grad_scale)).squeeze(-1)
