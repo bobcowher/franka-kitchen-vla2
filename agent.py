@@ -90,6 +90,7 @@ class Agent:
         self.eval_rollouts = eval_rollouts  # per task and wording, every 1000 steps
         self.final_eval_rollouts = final_eval_rollouts
         self.learning_rate = learning_rate
+        self.done_learning_rate = done_learning_rate
         # Stop once done_prob reaches done_threshold on done_patience replans in a row.
         self.done_threshold = done_threshold
         self.done_patience = done_patience
@@ -129,7 +130,7 @@ class Agent:
                                        done_grad_scale=done_grad_scale)
         self.reset_policy()
 
-        # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.
+        # Group 0 is the policy, group 1 is the done head; both follow the same warmup + cosine LR schedule.
         self.optimizer = Adam([{"params": [p for n, p in self.vlm.model.named_parameters()
                                            if p.requires_grad and not n.startswith("done_head.")]},
                                {"params": self.vlm.model.done_head.parameters(), "lr": done_learning_rate}],
@@ -157,8 +158,10 @@ class Agent:
         print(f"{self.dataset.terminal_memory[:self.dataset.mem_ctr].sum()} done frames of {self.dataset.mem_ctr}", flush=True)
 
         for epoch in range(epochs):
-            lr = self.learning_rate * self._lr_factor(epoch, epochs)
+            factor = self._lr_factor(epoch, epochs)
+            lr = self.learning_rate * factor
             self.optimizer.param_groups[0]["lr"] = lr
+            self.optimizer.param_groups[1]["lr"] = self.done_learning_rate * factor
 
             self.optimizer.zero_grad()
             losses = np.zeros(4)
