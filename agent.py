@@ -1,4 +1,3 @@
-import glob
 import os
 
 # MuJoCo picks its GL backend at import time and defaults to GLFW, which needs
@@ -22,7 +21,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from franka_kitchen_data import frames
 from franka_kitchen_data.camera_jitter import CameraJitter
-from franka_kitchen_data.dataset import Dataset, _open
+from franka_kitchen_data.dataset import Dataset
 from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
@@ -50,15 +49,6 @@ def git(*args):
 def git_label():
     """branch_shorthash for run names; the hash pins the exact code even if the branch name is off."""
     return f"{git('branch', '--show-current') or 'detached'}_{git('rev-parse', '--short', 'HEAD') or 'nogit'}"
-
-
-def _count_steps(path):
-    """Total demonstration steps across all npz shards under path."""
-    total = 0
-    for filename in sorted(glob.glob(os.path.join(path, "**", "*.npz"), recursive=True)):
-        with _open(filename) as data:
-            total += len(data["action"])
-    return total
 
 
 # Chunks near a demo's end run past it; mask zeroes those steps so the arm isn't taught to keep moving after the demo stops.
@@ -99,7 +89,6 @@ class Agent:
         self.eval_rollouts = eval_rollouts  # per task and wording, every 1000 steps
         self.final_eval_rollouts = final_eval_rollouts
         self.learning_rate = learning_rate
-        self.done_learning_rate = done_learning_rate
         # Stop once done_prob reaches done_threshold on done_patience replans in a row.
         self.done_threshold = done_threshold
         self.done_patience = done_patience
@@ -115,9 +104,8 @@ class Agent:
         n_joints = env.observation_space["joint_pos"].shape[0]
         # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
         joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
-        # Size the frame buffer to the exact row count in data_path (eval-only agents need none).
-        buffer_size = 1 if eval else max(1, _count_steps(data_path) * (camera_jitter_copies + 1))
-        self.dataset = Dataset(max_size=buffer_size,
+        # Cap training at 100k rows so an oversized folder fails before swapping; eval-only agents need no frame buffer.
+        self.dataset = Dataset(max_size=1 if eval else 100000,
                                image_size=self.image_size,
                                n_actions=num_actions,
                                n_joints=n_joints,
@@ -143,7 +131,7 @@ class Agent:
                                        joint_bounds=joint_bounds)
         self.reset_policy()
 
-        # Group 0 is the policy, group 1 is the done head; both follow the same warmup + cosine LR schedule.
+        # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.
         self.optimizer = Adam([{"params": [p for n, p in self.vlm.model.named_parameters()
                                            if p.requires_grad and not n.startswith("done_head.")]},
                                {"params": self.vlm.model.done_head.parameters(), "lr": done_learning_rate}],
@@ -171,10 +159,8 @@ class Agent:
         print(f"{self.dataset.terminal_memory[:self.dataset.mem_ctr].sum()} done frames of {self.dataset.mem_ctr}", flush=True)
 
         for epoch in range(epochs):
-            factor = self._lr_factor(epoch, epochs)
-            lr = self.learning_rate * factor
+            lr = self.learning_rate * self._lr_factor(epoch, epochs)
             self.optimizer.param_groups[0]["lr"] = lr
-            self.optimizer.param_groups[1]["lr"] = self.done_learning_rate * factor
 
             self.optimizer.zero_grad()
             losses = np.zeros(4)

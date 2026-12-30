@@ -94,8 +94,7 @@ def agent(shards):
     return Agent(data_path=shards)
 
 
-def test_auto_sized_dataset_loads_v2_shards(agent):
-    assert agent.dataset.mem_size == 2 * STEPS
+def test_dataset_loads_v2_shards_and_sets_joint_bounds(agent):
     assert agent.dataset.mem_ctr == 2 * STEPS
     assert agent.dataset.terminal_memory[:agent.dataset.mem_ctr].sum() == 2 * DONE_STEPS
     # Step 2 (exclude_action) plus the 3 done frames are masked out of action_ok in each episode.
@@ -201,7 +200,7 @@ def test_checkpoint_save_and_load_roundtrip(shards, tmp_path):
         reloaded.vlm.load_the_model(bad_ckpt)
 
 
-def test_done_lr_decays_with_cosine_schedule(agent, monkeypatch):
+def test_policy_lr_decays_while_done_lr_stays_constant(agent, monkeypatch):
     seen_lrs = []
     monkeypatch.setattr(agent_mod, "SummaryWriter", lambda *a, **kw: SimpleNamespace(add_scalar=lambda *a, **kw: None))
     monkeypatch.setattr(agent, "_get_microbatch_loss", lambda bs: (
@@ -214,11 +213,9 @@ def test_done_lr_decays_with_cosine_schedule(agent, monkeypatch):
 
     agent.train(epochs=10, batch_size=2)
     assert len(seen_lrs) == 10
-    # Warmup climbs, then cosine decays both groups together preserving the 3:1 ratio.
-    assert seen_lrs[0][1] < seen_lrs[1][1]
-    assert seen_lrs[-1][1] < seen_lrs[1][1]
-    for policy_lr, done_lr in seen_lrs:
-        assert np.isclose(done_lr / policy_lr, agent.done_learning_rate / agent.learning_rate)
+    # Policy warms up then cosine-decays; done_head stays constant at 3e-4.
+    assert seen_lrs[0][0] < seen_lrs[1][0] and seen_lrs[-1][0] < seen_lrs[1][0]
+    assert all(np.isclose(done_lr, 3e-4) for _, done_lr in seen_lrs)
 
 
 def test_rollout_and_run_command_stop_rules(agent, monkeypatch):
