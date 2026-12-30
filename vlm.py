@@ -7,9 +7,6 @@ import torch.nn as nn
 from torchinfo import summary
 
 
-# Per-joint min/max over the dataset; fingers (last two) span only 0-0.049 m, so each joint is binned to its own range.
-JOINT_MIN = torch.tensor([-2.9014, -1.7744, -2.3526, -3.0786, -0.7136, -0.0261, -0.0030, -0.0026, -0.0027])
-JOINT_MAX = torch.tensor([ 2.2670, -0.9490,  2.5636, -0.3810,  1.5339,  2.1493,  2.5794,  0.0489,  0.0428])
 # Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
 DONE_INPUT = "image_and_prompt"
 # The linear layers LoRA wraps: every attention and MLP projection across text, vision, and connector.
@@ -25,7 +22,7 @@ def scale_grad(x, scale):
 
 class VisionLanguageModel:
 
-    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1):
+    def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1, joint_bounds=None):
 
         torch.manual_seed(123)
 
@@ -35,6 +32,12 @@ class VisionLanguageModel:
         self.chunk_size = chunk_size
         # Share of done's gradient that reaches the LoRA; 0.0 starved microwave of door-angle features (run 149), 0.1 fixed it (151).
         self.done_grad_scale = done_grad_scale
+        # Per-joint min/max from the training dataset; eval-only models restore them from the checkpoint.
+        if joint_bounds is not None:
+            self.joint_min = torch.as_tensor(joint_bounds[0], dtype=torch.float32, device=self.device)
+            self.joint_max = torch.as_tensor(joint_bounds[1], dtype=torch.float32, device=self.device)
+        else:
+            self.joint_min = self.joint_max = None
         self.processor = AutoProcessor.from_pretrained(
                 self.config["model_id"],
                 revision=self.config["revision"]
@@ -76,13 +79,22 @@ class VisionLanguageModel:
         if checkpoint_path == None:
             checkpoint_path = self.checkpoint_path
 
+        if self.joint_min is None or self.joint_max is None:
+            raise ValueError("Cannot save a model without joint_bounds.")
+
         # The frozen backbone comes back from from_pretrained, so only save what trains.
         trainable = {name: param.detach().cpu()
                      for name, param in self.model.named_parameters()
                      if param.requires_grad}
 
         os.makedirs(os.path.dirname(checkpoint_path) or ".", exist_ok=True)
-        torch.save({"revision": self.config["revision"], "done_input": DONE_INPUT, "trainable": trainable}, checkpoint_path)
+        torch.save({
+            "revision": self.config["revision"],
+            "done_input": DONE_INPUT,
+            "joint_min": self.joint_min.cpu(),
+            "joint_max": self.joint_max.cpu(),
+            "trainable": trainable,
+        }, checkpoint_path)
         print(f"Saved model checkpoint at {checkpoint_path}")
 
 
@@ -100,6 +112,11 @@ class VisionLanguageModel:
             raise ValueError(
                 f"{checkpoint_path} trained done on {checkpoint.get('done_input', 'the joint-text pass')}, "
                 f"but this model feeds it {DONE_INPUT}")
+        if "joint_min" not in checkpoint or "joint_max" not in checkpoint:
+            raise ValueError(f"{checkpoint_path} has no joint_min/joint_max bounds.")
+
+        self.joint_min = torch.as_tensor(checkpoint["joint_min"], dtype=torch.float32, device=self.device)
+        self.joint_max = torch.as_tensor(checkpoint["joint_max"], dtype=torch.float32, device=self.device)
 
         # strict=False because the frozen params are missing by design.
         result = self.model.load_state_dict(checkpoint["trainable"], strict=False)
@@ -115,8 +132,10 @@ class VisionLanguageModel:
 
     def _add_joint_state(self, prompts, joint_pos):
         """Append joint positions as 0-99 integer bins: ~25 tokens, equal resolution per joint."""
-        lo, hi = JOINT_MIN.to(joint_pos.device), JOINT_MAX.to(joint_pos.device)
-        bins = ((joint_pos - lo) / (hi - lo) * 99).round().clamp(0, 99).int().tolist()
+        if self.joint_min is None or self.joint_max is None:
+            raise ValueError("joint_bounds are not set; train with a dataset or call load_the_model() first.")
+        lo, hi = self.joint_min.to(joint_pos.device), self.joint_max.to(joint_pos.device)
+        bins = ((joint_pos - lo) / (hi - lo).clamp(min=1e-6) * 99).round().clamp(0, 99).int().tolist()
         return [f"{p}. Joints: {' '.join(map(str, b))}" for p, b in zip(prompts, bins)]
 
 

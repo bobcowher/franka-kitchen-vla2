@@ -134,11 +134,13 @@ class Agent:
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
         
+        joint_bounds = self.dataset.joint_bounds() if not eval and self.dataset.mem_ctr else None
         self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
                                        num_actions=num_actions,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
-                                       done_grad_scale=done_grad_scale)
+                                       done_grad_scale=done_grad_scale,
+                                       joint_bounds=joint_bounds)
         self.reset_policy()
 
         # Group 0 is the policy, group 1 is the done head; both follow the same warmup + cosine LR schedule.

@@ -101,8 +101,13 @@ def test_auto_sized_dataset_loads_v2_shards(agent):
     # Step 2 (exclude_action) plus the 3 done frames are masked out of action_ok in each episode.
     assert (~agent.dataset.action_ok_memory[:agent.dataset.mem_ctr]).sum() == 2 * (DONE_STEPS + 1)
 
+    lo, hi = agent.dataset.joint_bounds()
+    torch.testing.assert_close(agent.vlm.joint_min.cpu(), torch.as_tensor(lo, dtype=torch.float32))
+    torch.testing.assert_close(agent.vlm.joint_max.cpu(), torch.as_tensor(hi, dtype=torch.float32))
+
     eval_agent = Agent(eval=True)
     assert eval_agent.dataset.mem_size == 1
+    assert eval_agent.vlm.joint_min is None and eval_agent.vlm.joint_max is None
 
 
 def test_lora_trains_text_vision_connector_and_done_head(agent):
@@ -181,9 +186,19 @@ def test_checkpoint_save_and_load_roundtrip(shards, tmp_path):
 
     reloaded = Agent(eval=True)
     reloaded.vlm.load_the_model(ckpt)
+    torch.testing.assert_close(reloaded.vlm.joint_min, trained.vlm.joint_min)
+    torch.testing.assert_close(reloaded.vlm.joint_max, trained.vlm.joint_max)
     actions, done = reloaded.vlm.predict(images, [TASKS["microwave"]], joint_pos)
     torch.testing.assert_close(actions, expected_actions)
     torch.testing.assert_close(done, expected_done)
+
+    # Checkpoints without joint bounds must be refused instead of silently binning with stale ranges.
+    bad_ckpt = str(tmp_path / "no_bounds.pth")
+    raw = torch.load(ckpt)
+    raw.pop("joint_min")
+    torch.save(raw, bad_ckpt)
+    with pytest.raises(ValueError, match="joint_min/joint_max"):
+        reloaded.vlm.load_the_model(bad_ckpt)
 
 
 def test_done_lr_decays_with_cosine_schedule(agent, monkeypatch):
