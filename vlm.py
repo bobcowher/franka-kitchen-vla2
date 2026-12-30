@@ -59,12 +59,9 @@ class VisionLanguageModel:
         add_lora(self.model.model.connector, CONNECTOR_LORA, lora_rank, lora_alpha)
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
-        self.model.lm_head = RobotControlOutputHead(vla_output_dim=self.config["emb_dim"],
-                                                    n_actions=num_actions * chunk_size,
-                                                    hidden_dim=control_hidden_dim)
+        self.model.lm_head = OutputHead(self.config["emb_dim"], num_actions * chunk_size, control_hidden_dim)
         # The HF forward never calls it; our forward runs it on the last hidden state.
-        self.model.done_head = DoneHead(vla_output_dim=self.config["emb_dim"], 
-                                        hidden_dim=done_hidden_dim)
+        self.model.done_head = OutputHead(self.config["emb_dim"], 1, done_hidden_dim)
 
         self.model.to(self.device)
 
@@ -209,16 +206,16 @@ def add_lora(module, names, rank, alpha):
                 setattr(parent, name, LoRALinear(getattr(parent, name), rank, alpha))
 
 
-class DoneHead(nn.Module):
+class OutputHead(nn.Module):
+    """Five-layer ReLU MLP used for both the action head and the done head."""
 
-    def __init__(self, vla_output_dim, hidden_dim=756):
+    def __init__(self, input_dim, output_dim, hidden_dim=756):
         super().__init__()
-        # Same depth and width as RobotControlOutputHead; it deployed more than the 256-wide head (runs 94/96 vs 80/81).
-        self.compression_layer = nn.Linear(vla_output_dim, hidden_dim)
+        self.compression_layer = nn.Linear(input_dim, hidden_dim)
         self.fc1 = nn.Linear(hidden_dim, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, hidden_dim)
         self.fc3 = nn.Linear(hidden_dim, hidden_dim)
-        self.output = nn.Linear(hidden_dim, 1)
+        self.output = nn.Linear(hidden_dim, output_dim)
 
     def forward(self, x):
         x = F.relu(self.compression_layer(x.float()))
@@ -226,30 +223,6 @@ class DoneHead(nn.Module):
         x = F.relu(self.fc2(x))
         x = F.relu(self.fc3(x))
         return self.output(x)
-
-
-class RobotControlOutputHead(nn.Module):
-    
-    def __init__(self,
-                 vla_output_dim,
-                 hidden_dim=756,
-                 n_actions=9
-                 ):
-        super().__init__()
-
-        self.compression_layer = nn.Linear(vla_output_dim, hidden_dim)
-        self.fc1 = nn.Linear(hidden_dim, hidden_dim)
-        self.fc2 = nn.Linear(hidden_dim, hidden_dim)
-        self.fc3 = nn.Linear(hidden_dim, hidden_dim)
-        self.output = nn.Linear(hidden_dim, n_actions)
-
-    def forward(self, x):
-        x = F.relu(self.compression_layer(x))
-        x = F.relu(self.fc1(x))
-        x = F.relu(self.fc2(x))
-        x = F.relu(self.fc3(x))
-        x = self.output(x)
-        return x
 
 
 
