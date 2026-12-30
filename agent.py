@@ -78,7 +78,7 @@ class Agent:
                  camera_jitter_copies=0,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
-        # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
+        # Relative weight of the gripper actions vs the arm joints in the MSE action loss.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
         self.chunk_size = chunk_size
