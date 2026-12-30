@@ -19,7 +19,7 @@ task = args.task.replace("_", " ")
 if task not in TASKS:
     sys.exit(f"unknown task {args.task!r}; valid tasks:\n  " + "\n  ".join(TASKS))
 
-agent = Agent(eval=True, max_buffer_size=1)  # no data loaded, so no 100k-frame buffer
+agent = Agent(eval=True)
 agent.vlm.load_the_model(args.checkpoint)
 
 render_mode = "rgb_array" if args.headless else "human"

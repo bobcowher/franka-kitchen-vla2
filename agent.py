@@ -83,7 +83,6 @@ class Agent:
                  done_window=20,
                  done_learning_rate=3e-4,
                  lora_rank=16,
-                 max_buffer_size=None,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
                  camera_jitter_copies=0,
@@ -116,10 +115,9 @@ class Agent:
         n_joints = env.observation_space["joint_pos"].shape[0]
         # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
         joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
-        if max_buffer_size is None:
-            # Exact fit for data_path (and any jitter copies); eval-only agents need no frame buffer.
-            max_buffer_size = 1 if eval else max(1, _count_steps(data_path) * (camera_jitter_copies + 1))
-        self.dataset = Dataset(max_size=max_buffer_size,
+        # Size the frame buffer to the exact row count in data_path (eval-only agents need none).
+        buffer_size = 1 if eval else max(1, _count_steps(data_path) * (camera_jitter_copies + 1))
+        self.dataset = Dataset(max_size=buffer_size,
                                image_size=self.image_size,
                                n_actions=num_actions,
                                n_joints=n_joints,
@@ -127,7 +125,7 @@ class Agent:
         env.close()
 
         if not eval:
-            # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
+            # Extra copies of every demo seen from a moved camera.
             jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
             self.dataset.load_data(path=data_path, jitter=jitter)
             if jitter is not None:
