@@ -14,7 +14,7 @@ import math
 import datetime
 import subprocess
 from torch.optim.adam import Adam
-from gym_robotics_custom import make_kitchen_env, make_test_env
+from gym_robotics_custom import make_test_env
 
 
 from torch.utils.tensorboard import SummaryWriter
@@ -26,6 +26,11 @@ from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
+
+# Franka Panda has 7 arm joints and 2 finger joints (9 joint positions and 9 velocity actions).
+N_ARM = 7
+N_GRIPPER = 2
+N_JOINTS = N_ARM + N_GRIPPER
 
 EVAL_TASKS = ["microwave", "hinge cabinet", "top burner"]
 # How a rollout's first stop went. Deployment succeeds on on_time and late: the task was complete when the policy stopped.
@@ -99,18 +104,14 @@ class Agent:
         self.max_episode_steps = 400  # longest demo on file is 314; a policy still going at 400 has failed
         self.image_size = frames.VLM_SIZE  # matches the processor, so it skips resizing
 
-        env = make_kitchen_env([EVAL_TASKS[0]], "rgb_array", self.max_episode_steps, self.image_size)
-        num_actions = env.action_space.shape[0]
-        n_joints = env.observation_space["joint_pos"].shape[0]
-        # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
-        joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
+        # Random joint-reading offset per sample so the policy tolerates small calibration/zeroing error.
+        joint_offset = np.r_[np.full(N_ARM, np.radians(joint_offset_deg)), np.full(N_GRIPPER, finger_offset_mm / 1000)]
         # Cap training at 100k rows so an oversized folder fails before swapping; eval-only agents need no frame buffer.
         self.dataset = Dataset(max_size=1 if eval else 100000,
                                image_size=self.image_size,
-                               n_actions=num_actions,
-                               n_joints=n_joints,
+                               n_actions=N_JOINTS,
+                               n_joints=N_JOINTS,
                                joint_offset=joint_offset)
-        env.close()
 
         if not eval:
             # Extra copies of every demo seen from a moved camera.
@@ -124,7 +125,7 @@ class Agent:
         
         joint_bounds = self.dataset.joint_bounds() if not eval and self.dataset.mem_ctr else None
         self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
-                                       num_actions=num_actions,
+                                       num_actions=N_JOINTS,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
                                        done_grad_scale=done_grad_scale,
@@ -194,8 +195,8 @@ class Agent:
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
 
         pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
-        arm_loss     = masked_mse(pred_actions[..., :7], actions[..., :7], action_mask)
-        gripper_loss = masked_mse(pred_actions[..., 7:], actions[..., 7:], action_mask)
+        arm_loss     = masked_mse(pred_actions[..., :N_ARM], actions[..., :N_ARM], action_mask)
+        gripper_loss = masked_mse(pred_actions[..., N_ARM:], actions[..., N_ARM:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss
         done_loss = self._done_loss(done_logits, states["row"])
 
@@ -287,7 +288,7 @@ class Agent:
         obs, stop_at, at_stop, _ = self.rollout(env, obs, prompt)
         for action in itertools.islice(env.home_actions(), env.max_steps):
             obs, _, _, _, info = env.step(action)
-        worst = np.abs(env.home - env.unwrapped.data.qpos[:9]).max()
+        worst = np.abs(env.home - env.unwrapped.data.qpos[:N_JOINTS]).max()
         if worst >= env.tolerance:
             print(f"Homing gave up after {env.max_steps} steps, worst joint still {worst:.3f} rad off", flush=True)
         obs, _, _, _, info = env.step(np.zeros(env.action_space.shape[0]))
