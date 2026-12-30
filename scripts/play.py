@@ -26,7 +26,7 @@ args = parser.parse_args()
 agent = Agent(eval=True)
 agent.vlm.load_the_model(args.checkpoint)
 
-env = make_session_env("human", agent.max_episode_steps, agent.image_size)
+env = make_session_env("human", agent.image_size)
 obs, _ = env.reset()
 
 prompt = None

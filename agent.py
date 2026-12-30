@@ -299,7 +299,7 @@ class Agent:
 
         reached: the task completed at some step, whether or not the policy had already
         stopped. No homing: it comes after the stop, and has its own paired test."""
-        env = make_test_env(task, render_mode, self.max_episode_steps, self.image_size)
+        env = make_test_env(task, render_mode, self.image_size)
         obs, _ = env.reset()
         default_prompt = CLOSE_PHRASES[task][0] if task in CLOSE_TASKS else TASKS[task]
         _, stop_at, at_stop, first_done = self.rollout(env, obs, prompt or default_prompt, watch=task)

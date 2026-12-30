@@ -126,8 +126,8 @@ class ArmHomeWrapper(Wrapper):
     Going straight to the joint move swings the arm through a hinge door's arc
     and pushes it half shut (0.3 -> 0.5 from goal, outside the 0.3 success band).
 
-    Homing steps are real env steps, so they count against max_episode_steps.
-    Chained sessions need that raised.
+    Homing steps are real env steps, which is why make_session_env disables
+    Gymnasium's TimeLimit wrapper.
     """
 
     def __init__(self, env, kp=5.0, tolerance=0.02, max_steps=500, release_steps=15,
@@ -222,18 +222,19 @@ def make_kitchen_env(tasks, render_mode, max_episode_steps, image_size, **kitche
     return VLAObservationWrapper(env, image_size=image_size)
 
 
-def make_session_env(render_mode, max_episode_steps, image_size):
-    """An env for many commands in a row: it never ends on success and tracks every task."""
-    env = make_kitchen_env(list(TASKS), render_mode, max_episode_steps, image_size,
+def make_session_env(render_mode, image_size):
+    """An env for many commands in a row: no TimeLimit, never ends on success, tracks every task."""
+    # max_episode_steps=-1 skips Gymnasium's TimeLimit; Agent.rollout caps each command instead.
+    env = make_kitchen_env(list(TASKS), render_mode, -1, image_size,
                            terminate_on_tasks_completed=False, remove_task_when_completed=False)
     return ArmHomeWrapper(env)
 
 
-def make_test_env(task, render_mode, max_episode_steps, image_size, close_band_fraction=0.2):
+def make_test_env(task, render_mode, image_size, close_band_fraction=0.2):
     """A session env for one test rollout; a CLOSE_TASKS task starts with its cabinet open.
 
     close_band_fraction: a close task is done within this fraction of the door's span from shut."""
-    env = make_session_env(render_mode, max_episode_steps, image_size)
+    env = make_session_env(render_mode, image_size)
     if task in CLOSE_TASKS:
         env = CloseTaskWrapper(env, CLOSE_TASKS[task], close_band_fraction)
     return env
