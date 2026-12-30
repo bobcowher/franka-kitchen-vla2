@@ -122,8 +122,8 @@ class VisionLanguageModel:
         """Append joint positions as 0-99 integer bins: ~25 tokens, equal resolution per joint."""
         if self.joint_min is None or self.joint_max is None:
             raise ValueError("joint_bounds are not set; train with a dataset or call load_the_model() first.")
-        lo, hi = self.joint_min.to(joint_pos.device), self.joint_max.to(joint_pos.device)
-        bins = ((joint_pos - lo) / (hi - lo).clamp(min=1e-6) * 99).round().clamp(0, 99).int().tolist()
+        low, high = self.joint_min.to(joint_pos.device), self.joint_max.to(joint_pos.device)
+        bins = ((joint_pos - low) / (high - low).clamp(min=1e-6) * 99).round().clamp(0, 99).int().tolist()
         return [f"{p}. Joints: {' '.join(map(str, b))}" for p, b in zip(prompts, bins)]
 
 

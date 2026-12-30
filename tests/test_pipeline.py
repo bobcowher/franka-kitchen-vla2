@@ -100,9 +100,9 @@ def test_dataset_loads_v2_shards_and_sets_joint_bounds(agent):
     # Step 2 (exclude_action) plus the 3 done frames are masked out of action_ok in each episode.
     assert (~agent.dataset.action_ok_memory[:agent.dataset.mem_ctr]).sum() == 2 * (DONE_STEPS + 1)
 
-    lo, hi = agent.dataset.joint_bounds()
-    torch.testing.assert_close(agent.vlm.joint_min.cpu(), torch.as_tensor(lo, dtype=torch.float32))
-    torch.testing.assert_close(agent.vlm.joint_max.cpu(), torch.as_tensor(hi, dtype=torch.float32))
+    low, high = agent.dataset.joint_bounds()
+    torch.testing.assert_close(agent.vlm.joint_min.cpu(), torch.as_tensor(low, dtype=torch.float32))
+    torch.testing.assert_close(agent.vlm.joint_max.cpu(), torch.as_tensor(high, dtype=torch.float32))
 
     eval_agent = Agent(eval=True)
     assert eval_agent.dataset.mem_size == 1
