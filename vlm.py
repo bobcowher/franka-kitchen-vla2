@@ -59,9 +59,9 @@ class VisionLanguageModel:
         add_lora(self.model.model.connector, CONNECTOR_LORA, lora_rank, lora_alpha)
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
-        self.model.lm_head = MLPHead(self.config["emb_dim"], num_actions * chunk_size, control_hidden_dim)
+        self.model.lm_head = OutputHead(self.config["emb_dim"], num_actions * chunk_size, control_hidden_dim)
         # The HF forward never calls it; our forward runs it on the last hidden state.
-        self.model.done_head = MLPHead(self.config["emb_dim"], 1, done_hidden_dim)
+        self.model.done_head = OutputHead(self.config["emb_dim"], 1, done_hidden_dim)
 
         self.model.to(self.device)
 
@@ -206,7 +206,7 @@ def add_lora(module, names, rank, alpha):
                 setattr(parent, name, LoRALinear(getattr(parent, name), rank, alpha))
 
 
-class MLPHead(nn.Module):
+class OutputHead(nn.Module):
     """Five-layer ReLU MLP used for both the action head and the done head."""
 
     def __init__(self, input_dim, output_dim, hidden_dim=756):
