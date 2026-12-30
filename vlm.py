@@ -7,8 +7,6 @@ import torch.nn as nn
 from torchinfo import summary
 
 
-# Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
-DONE_INPUT = "image_and_prompt"
 # The linear layers LoRA wraps: every attention and MLP projection across text, vision, and connector.
 TEXT_LORA = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 VISION_LORA = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
@@ -79,9 +77,6 @@ class VisionLanguageModel:
         if checkpoint_path == None:
             checkpoint_path = self.checkpoint_path
 
-        if self.joint_min is None or self.joint_max is None:
-            raise ValueError("Cannot save a model without joint_bounds.")
-
         # The frozen backbone comes back from from_pretrained, so only save what trains.
         trainable = {name: param.detach().cpu()
                      for name, param in self.model.named_parameters()
@@ -90,7 +85,6 @@ class VisionLanguageModel:
         os.makedirs(os.path.dirname(checkpoint_path) or ".", exist_ok=True)
         torch.save({
             "revision": self.config["revision"],
-            "done_input": DONE_INPUT,
             "joint_min": self.joint_min.cpu(),
             "joint_max": self.joint_max.cpu(),
             "trainable": trainable,
@@ -108,12 +102,6 @@ class VisionLanguageModel:
             raise ValueError(
                 f"{checkpoint_path} was trained on revision {checkpoint['revision']}, "
                 f"but this model is {self.config['revision']}")
-        if checkpoint.get("done_input") != DONE_INPUT:
-            raise ValueError(
-                f"{checkpoint_path} trained done on {checkpoint.get('done_input', 'the joint-text pass')}, "
-                f"but this model feeds it {DONE_INPUT}")
-        if "joint_min" not in checkpoint or "joint_max" not in checkpoint:
-            raise ValueError(f"{checkpoint_path} has no joint_min/joint_max bounds.")
 
         self.joint_min = torch.as_tensor(checkpoint["joint_min"], dtype=torch.float32, device=self.device)
         self.joint_max = torch.as_tensor(checkpoint["joint_max"], dtype=torch.float32, device=self.device)

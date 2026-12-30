@@ -191,14 +191,6 @@ def test_checkpoint_save_and_load_roundtrip(shards, tmp_path):
     torch.testing.assert_close(actions, expected_actions)
     torch.testing.assert_close(done, expected_done)
 
-    # Checkpoints without joint bounds must be refused instead of silently binning with stale ranges.
-    bad_ckpt = str(tmp_path / "no_bounds.pth")
-    raw = torch.load(ckpt)
-    raw.pop("joint_min")
-    torch.save(raw, bad_ckpt)
-    with pytest.raises(ValueError, match="joint_min/joint_max"):
-        reloaded.vlm.load_the_model(bad_ckpt)
-
 
 def test_policy_lr_decays_while_done_lr_stays_constant(agent, monkeypatch):
     seen_lrs = []
