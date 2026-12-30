@@ -20,9 +20,6 @@ class VisionLanguageModel:
     connector_lora_targets = ("proj",)
 
     def __init__(self, vlm_config, num_actions, chunk_size=1, done_hidden_dim=756, control_hidden_dim=756, lora_rank=16, lora_alpha=32, done_grad_scale=0.1, joint_bounds=None):
-
-        torch.manual_seed(123)
-
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.config = vlm_config
         self.num_actions = num_actions
