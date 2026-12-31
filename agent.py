@@ -12,7 +12,6 @@ import torch.nn.functional as F
 import itertools
 import math
 import datetime
-import subprocess
 from torch.optim.adam import Adam
 from gym_robotics_custom import make_test_env
 
@@ -20,21 +19,11 @@ from gym_robotics_custom import make_test_env
 from torch.utils.tensorboard import SummaryWriter
 
 from franka_kitchen_data import frames
-from franka_kitchen_data.camera_jitter import CameraJitter
 from franka_kitchen_data.dataset import Dataset
 from vlm import VisionLanguageModel
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
-
-def git(*args):
-    """A git command's stdout, or "" if git fails."""
-    return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
-
-
-def git_label():
-    """branch_shorthash for run names; the hash pins the exact code even if the branch name is off."""
-    return f"{git('branch', '--show-current') or 'detached'}_{git('rev-parse', '--short', 'HEAD') or 'nogit'}"
 
 
 # Chunks near a demo's end run past it; mask zeroes those steps so the arm isn't taught to keep moving after the demo stops.
@@ -51,17 +40,6 @@ class Agent:
     n_joints = n_arm_joints + n_gripper_joints
 
     eval_tasks = ["microwave", "hinge cabinet", "top burner"]
-    # How a rollout's first stop went. Deployment succeeds on on_time and late: the task was complete when the policy stopped.
-    stops = (
-        "on_time",     # complete at the stop, within done_window steps of the first reward
-        "late",        # complete at the stop, but later than that
-        "undone",      # stopped after the task completed, by which time it no longer was
-        "early",       # stopped before the task completed; it completed afterwards
-        "never",       # completed, never stopped
-        "false_stop",  # stopped, never completed
-        "none",        # never completed, never stopped
-    )
-    deployed_success = ("on_time", "late")
 
     def __init__(self, eval=False, data_path="dataset",
                  learning_rate=0.0001,
@@ -74,12 +52,10 @@ class Agent:
                  final_eval_rollouts=20,
                  done_threshold=0.5,
                  done_patience=2,
-                 done_window=20,
                  done_learning_rate=3e-4,
                  lora_rank=16,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
-                 camera_jitter_copies=0,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
         # Relative weight of the gripper actions vs the arm joints in the MSE action loss.
@@ -96,7 +72,6 @@ class Agent:
         # Stop once done_prob reaches done_threshold on done_patience replans in a row.
         self.done_threshold = done_threshold
         self.done_patience = done_patience
-        self.done_window = done_window  # env steps after the first reward in which a stop counts as on time
         self.lora_rank = lora_rank  # adapter rank on every attention and MLP projection
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
@@ -114,11 +89,7 @@ class Agent:
                                joint_offset=joint_offset)
 
         if not eval:
-            # Extra copies of every demo seen from a moved camera.
-            jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
-            self.dataset.load_data(path=data_path, jitter=jitter)
-            if jitter is not None:
-                jitter.close()
+            self.dataset.load_data(path=data_path)
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
@@ -153,8 +124,7 @@ class Agent:
 
 
     def train(self, epochs, batch_size):
-        summary_writer_name = f'runs/{git_label()}_{datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")}'
-        summary_writer_name = summary_writer_name + f"_bs={batch_size}"
+        summary_writer_name = f'runs/smolvlm2_{datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")}_bs={batch_size}'
         summary_writer = SummaryWriter(summary_writer_name)
 
         print(f"{self.dataset.terminal_memory[:self.dataset.mem_ctr].sum()} done frames of {self.dataset.mem_ctr}", flush=True)
@@ -222,21 +192,20 @@ class Agent:
         # Kept per eval so a good point in training can't be overwritten by later saves.
         self.vlm.save_the_model(f"checkpoints/smolvlm2-step{epoch}.pth")
         rollouts = rollouts or self.eval_rollouts
-        rows = []  # (wording, task, reached, stop), one per rollout
+        rows = []  # (wording, task, reached, deployed), one per rollout
         for wording, phrases in (("train", TASK_PHRASES), ("heldout", HELDOUT_PHRASES)):
             for task in self.eval_tasks:
                 cell = [self.test(task, phrases[task][i % len(phrases[task])]) for i in range(rollouts)]
-                counts = {"reached": sum(reached for reached, _ in cell)}
-                counts.update({s: sum(stop == s for _, stop in cell) for s in self.stops})
-                print(f"  eval {wording} {task}: {counts}", flush=True)
-                rows += [(wording, task, reached, stop) for reached, stop in cell]
+                n_reached = sum(reached for reached, _ in cell)
+                n_deployed = sum(deployed for _, deployed in cell)
+                print(f"  eval {wording} {task}: reached={n_reached}/{rollouts}, deployed={n_deployed}/{rollouts}", flush=True)
+                rows += [(wording, task, reached, deployed) for reached, deployed in cell]
 
-        # TensorBoard gets totals; per-cell detail (early, late, ...) is in the printout above.
         groups = [("all", rows), ("heldout_wording", [r for r in rows if r[0] == "heldout"])]
         groups += [(task.replace(" ", "_"), [r for r in rows if r[1] == task]) for task in self.eval_tasks]
         for name, picked in groups:
             summary_writer.add_scalar(f"eval_success/{name}", np.mean([r[2] for r in picked]), epoch)
-            summary_writer.add_scalar(f"eval_stop/{name}", np.mean([r[3] in self.deployed_success for r in picked]), epoch)
+            summary_writer.add_scalar(f"eval_stop/{name}", np.mean([r[3] for r in picked]), epoch)
 
     def reset_policy(self):
         """Forget any queued actions; call at the start of every episode."""
@@ -256,61 +225,45 @@ class Agent:
         """The done rule: done_prob at or above done_threshold on done_patience replans in a row."""
         return self.done_streak >= self.done_patience
 
-    def rollout(self, env, obs, prompt, watch=None):
-        """Runs the policy from obs, the one loop both play.py and the eval use.
+    def rollout(self, env, obs, prompt):
+        """Run the policy from obs until the done rule fires or max_episode_steps runs out.
 
-        watch=None ends at the first stop, as a deployed robot would. watch=task keeps
-        going past an early stop until that task completes, so the eval also learns
-        whether the arm would have finished; every step up to the stop is the same.
-        Returns (obs, step of the first stop or None, tasks complete at the stop or
-        at the end, {task: step it first completed}). Steps count env steps taken."""
+        Returns (obs, stopped, tasks complete at the end, set of all tasks reached during the rollout)."""
         self.reset_policy()
         self.vlm.model.eval()
-        stop_at, at_stop, first_done = None, None, {}
-        completions = []  # tasks complete after the last step taken
-        for t in range(self.max_episode_steps):
+        stopped = False
+        completions, reached = [], set()
+        for _ in range(self.max_episode_steps):
             action = self.get_action(obs, prompt)
-            if stop_at is None and self.stopping():
-                stop_at, at_stop = t, completions
-            if stop_at is not None and (watch is None or watch in first_done):
+            if self.stopping():
+                stopped = True
                 break
             obs, _, _, _, info = env.step(action)
             completions = info["step_task_completions"]
-            for task in completions:
-                first_done.setdefault(task, t + 1)
+            reached.update(completions)
         self.vlm.model.train()
-        return obs, stop_at, completions if at_stop is None else at_stop, first_done
+        return obs, stopped, completions, reached
 
     def run_command(self, env, obs, prompt):
         """Act until the done rule fires or time runs out, then go home.
 
         Returns (obs, done fired, tasks complete when the policy stopped, tasks complete after homing)."""
-        obs, stop_at, at_stop, _ = self.rollout(env, obs, prompt)
+        obs, stopped, at_stop, _ = self.rollout(env, obs, prompt)
         for action in itertools.islice(env.home_actions(), env.max_steps):
             obs, _, _, _, info = env.step(action)
         worst = np.abs(env.home - env.unwrapped.data.qpos[:self.n_joints]).max()
         if worst >= env.tolerance:
             print(f"Homing gave up after {env.max_steps} steps, worst joint still {worst:.3f} rad off", flush=True)
         obs, _, _, _, info = env.step(np.zeros(env.action_space.shape[0]))
-        return obs, stop_at is not None, at_stop, info["step_task_completions"]
+        return obs, stopped, at_stop, info["step_task_completions"]
 
     def test(self, task, prompt=None, render_mode="rgb_array"):
-        """One fresh-scene rollout in play.py's env and loop; returns (reached, one of Agent.stops).
+        """One fresh-scene rollout in play.py's env and loop; returns (reached, deployed).
 
-        reached: the task completed at some step, whether or not the policy had already
-        stopped. No homing: it comes after the stop, and has its own paired test."""
+        reached: the task completed at some step; deployed: the policy stopped itself with the task complete."""
         env = make_test_env(task, render_mode, self.image_size)
         obs, _ = env.reset()
         default_prompt = CLOSE_PHRASES[task][0] if task in CLOSE_TASKS else TASKS[task]
-        _, stop_at, at_stop, first_done = self.rollout(env, obs, prompt or default_prompt, watch=task)
+        _, stopped, at_stop, reached = self.rollout(env, obs, prompt or default_prompt)
         env.close()
-        reached_at = first_done.get(task)
-        if stop_at is None:
-            return reached_at is not None, "none" if reached_at is None else "never"
-        if reached_at is None:
-            return False, "false_stop"
-        if stop_at < reached_at:
-            return True, "early"
-        if task not in at_stop:
-            return True, "undone"
-        return True, "on_time" if stop_at - reached_at < self.done_window else "late"
+        return task in reached, stopped and task in at_stop

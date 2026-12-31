@@ -52,14 +52,11 @@ python scripts/play.py --checkpoint checkpoints/smolvlm2.pth
 ```
 Opens a live MuJoCo window where you can type natural-language commands in sequence (`Enter` repeats the last command, `r` resets the scene, `q` quits).
 
-### Single-Task Test & Evaluation
+### Single-Task Test
 ```bash
 # Run one visual rollout (add --headless for offscreen rendering)
 python scripts/test.py microwave --checkpoint checkpoints/smolvlm2.pth
 python scripts/test.py close_slide_cabinet --checkpoint checkpoints/smolvlm2.pth
-
-# Batch close-cabinet evaluation
-python scripts/eval_close.py --checkpoint checkpoints/smolvlm2.pth --rollouts 40
 ```
 
 ### Tests
@@ -80,7 +77,6 @@ pytest tests/
 | `scripts/train.py` | Training entrypoint |
 | `scripts/play.py` | Interactive chained-command demo |
 | `scripts/test.py` | Single-task rollout CLI |
-| `scripts/eval_close.py` | Batch close-cabinet evaluation |
 | `scripts/download_dataset.py` | Downloads v2 dataset shards (all tasks or a `--tasks` subset) from Hugging Face |
 | `scripts/setup_smolvlm2.py` | Pre-downloads SmolVLM2 weights from Hugging Face |
 | `tests/test_pipeline.py` | Pytest suite covering dataset loading, LoRA gradients, cached vision pass, checkpoint roundtrip, LR schedule, and stop rules |
