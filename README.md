@@ -15,7 +15,7 @@ Measured on the 5-task v2 dataset (34,379 steps):
 
 | Resource | Requirement | Notes |
 | --- | --- | --- |
-| **GPU** | NVIDIA Ampere+ (`bfloat16`), **12 GB+ VRAM** | Uses **12.0 GiB VRAM** at `grad_accum_steps=4` (16 GB+ recommended; 12 GB GPUs can raise `grad_accum_steps=8`). ~3.5 hours for 5,000 steps on an RTX 3090. |
+| **GPU** | NVIDIA Ampere+ (`bfloat16`), **12 GB+ VRAM** | Uses **12.0 GiB VRAM** at `grad_accum_steps=4` (16 GB+ recommended; 12 GB GPUs can raise `grad_accum_steps=8`). ~6.5 hours for 10,000 steps on an RTX 3090. |
 | **RAM** | **32 GB minimum** (48–64 GB recommended) | Full 5-task v2 frame buffer uses ~29 GB RSS. Training on a single-task subset requires proportionally less. |
 | **Disk** | **~30 GB free** | ~18.3 GB dataset, ~1 GB SmolVLM2 weights, ~7 GB Python environment, ~66 MB per checkpoint. |
 
@@ -44,7 +44,7 @@ The dataset is hosted at [robertcowher/franka-kitchen-vla-youtube-1.0](https://h
 ```bash
 python scripts/train.py
 ```
-Runs 5,000 steps (`batch_size=64`, `grad_accum_steps=4`), saves checkpoints to `checkpoints/smolvlm2.pth` (and per-eval snapshots `checkpoints/smolvlm2-step<N>.pth`), and writes TensorBoard logs to `runs/`. On headless Linux servers, `agent.py` automatically falls back to `MUJOCO_GL=egl`.
+Runs 10,000 steps (`batch_size=64`, `grad_accum_steps=4`), saves checkpoints to `checkpoints/smolvlm2.pth` (and per-eval snapshots `checkpoints/smolvlm2-step<N>.pth`), and writes TensorBoard logs to `runs/`. On headless Linux servers, `agent.py` automatically falls back to `MUJOCO_GL=egl`.
 
 ### Interactive Multi-Command Play
 ```bash
