@@ -1,6 +1,5 @@
 """Give the policy commands in a row in one live scene. Usage: python scripts/play.py [--checkpoint PATH]"""
 import argparse
-import select
 import sys
 from pathlib import Path
 
@@ -9,14 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent import Agent
 from gym_robotics_custom import make_session_env
-
-
-def wait_for_line(env):
-    """Read a line of input, redrawing meanwhile so the window stays responsive. None at end of input."""
-    while not select.select([sys.stdin], [], [], 0.05)[0]:
-        env.render()
-    line = sys.stdin.readline()
-    return line.strip() if line else None
 
 
 parser = argparse.ArgumentParser()
@@ -31,9 +22,11 @@ obs, _ = env.reset()
 
 prompt = None
 while True:
-    print("\nCommand (Enter repeats the last one, r resets the scene, q quits): ", end="", flush=True)
-    typed = wait_for_line(env)
-    if typed is None or typed == "q":
+    try:
+        typed = input("\nCommand (Enter repeats the last one, r resets the scene, q quits): ").strip()
+    except EOFError:
+        break
+    if typed == "q":
         break
     if typed == "r":
         obs, _ = env.reset()

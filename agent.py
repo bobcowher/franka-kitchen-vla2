@@ -1,9 +1,10 @@
 import os
+import sys
 
 # MuJoCo picks its GL backend at import time and defaults to GLFW, which needs
-# an X display. Headless training servers have none, so fall back to EGL there.
+# an X display. Headless Linux servers have none, so fall back to EGL there.
 # setdefault, so the environment can still override.
-if not os.environ.get("DISPLAY"):
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     os.environ.setdefault("MUJOCO_GL", "egl")
 
 import numpy as np
