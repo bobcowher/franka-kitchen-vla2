@@ -21,7 +21,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from franka_kitchen_data import frames
 from franka_kitchen_data.dataset import Dataset
-from vlm import VisionLanguageModel
+from vla import VLA
 from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
@@ -96,7 +96,7 @@ class Agent:
 
         
         joint_bounds = self.dataset.joint_bounds() if not eval and self.dataset.mem_ctr else None
-        self.vlm = VisionLanguageModel(vlm_config=SMOLVLM2_CONFIG_500M,
+        self.vla = VLA(vlm_config=SMOLVLM2_CONFIG_500M,
                                        num_actions=self.n_joints,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
@@ -105,9 +105,9 @@ class Agent:
         self.reset_policy()
 
         # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.
-        self.optimizer = Adam([{"params": [p for n, p in self.vlm.model.named_parameters()
+        self.optimizer = Adam([{"params": [p for n, p in self.vla.model.named_parameters()
                                            if p.requires_grad and not n.startswith("done_head.")]},
-                               {"params": self.vlm.model.done_head.parameters(), "lr": done_learning_rate}],
+                               {"params": self.vla.model.done_head.parameters(), "lr": done_learning_rate}],
                               self.learning_rate)
 
     def process_observation(self,obs):
@@ -150,12 +150,12 @@ class Agent:
 
             if(epoch % 100 == 0):
                 print(f"Epoch: {epoch} Loss: {loss} Done loss: {done_loss:.4f}", flush=True)
-                self.vlm.save_the_model()
+                self.vla.save_the_model()
 
             if(epoch and epoch % 1000 == 0):
                 self.eval(epoch, summary_writer)
 
-        self.vlm.save_the_model()
+        self.vla.save_the_model()
         self.eval(epochs, summary_writer, rollouts=self.final_eval_rollouts)
 
     def _get_microbatch_loss(self, batch_size):
@@ -165,7 +165,7 @@ class Agent:
         actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 9)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
 
-        pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
+        pred_actions, done_logits = self.vla.forward(images, sample_phrases(tasks), joint_pos)
         arm_loss     = masked_mse(pred_actions[..., :self.n_arm_joints], actions[..., :self.n_arm_joints], action_mask)
         gripper_loss = masked_mse(pred_actions[..., self.n_arm_joints:], actions[..., self.n_arm_joints:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss
@@ -191,7 +191,7 @@ class Agent:
 
     def eval(self, epoch, summary_writer, rollouts=None):
         # Kept per eval so a good point in training can't be overwritten by later saves.
-        self.vlm.save_the_model(f"checkpoints/smolvlm2-step{epoch}.pth")
+        self.vla.save_the_model(f"checkpoints/smolvlm2-step{epoch}.pth")
         rollouts = rollouts or self.eval_rollouts
         rows = []  # (wording, task, reached, deployed), one per rollout
         for wording, phrases in (("train", TASK_PHRASES), ("heldout", HELDOUT_PHRASES)):
@@ -217,7 +217,7 @@ class Agent:
         """Next action for one env. The model only runs when the queue is empty, i.e. every execute_steps steps."""
         if not self.action_queue:
             images, joint_pos = self.process_observation(obs)
-            chunks, done_prob = self.vlm.predict(images, [prompt], joint_pos)
+            chunks, done_prob = self.vla.predict(images, [prompt], joint_pos)
             self.action_queue = list(chunks[0][:self.execute_steps].cpu().numpy())
             self.done_streak = self.done_streak + 1 if done_prob.item() >= self.done_threshold else 0
         return self.action_queue.pop(0)
@@ -231,7 +231,7 @@ class Agent:
 
         Returns (obs, stopped, tasks complete at the end, set of all tasks reached during the rollout)."""
         self.reset_policy()
-        self.vlm.model.eval()
+        self.vla.model.eval()
         stopped = False
         completions, reached = [], set()
         for _ in range(self.max_episode_steps):
@@ -242,7 +242,7 @@ class Agent:
             obs, _, _, _, info = env.step(action)
             completions = info["step_task_completions"]
             reached.update(completions)
-        self.vlm.model.train()
+        self.vla.model.train()
         return obs, stopped, completions, reached
 
     def run_command(self, env, obs, prompt):

@@ -4,7 +4,7 @@ A Vision-Language-Action (VLA) policy trained from scratch on top of [SmolVLM2-5
 
 ## How It Works
 
-- **Frozen VLM + LoRA (`vlm.py`):** Loads SmolVLM2-500M in `bfloat16` (frozen) and wraps every attention and MLP projection across the text model, SigLIP vision encoder, and multimodal connector with fp32 `LoRALinear` adapters (`rank=16`, `alpha=32`, ~16.5M trainable parameters total).
+- **Frozen VLM + LoRA (`vla.py`):** Loads SmolVLM2-500M in `bfloat16` (frozen) and wraps every attention and MLP projection across the text model, SigLIP vision encoder, and multimodal connector with fp32 `LoRALinear` adapters (`rank=16`, `alpha=32`, ~16.5M trainable parameters total).
 - **Action Chunking (`OutputHead`):** Replaces `lm_head` with a 5-layer MLP that predicts an 8-step chunk of 9-DOF joint velocity actions (`execute_steps=4`), conditioned on the `512x512` camera image, language prompt, and 0–99 binned joint positions (`joint_min`/`joint_max` computed from the dataset and saved in every checkpoint).
 - **Scene-Only Stop Detection (`done_head`):** Runs a second text pass **without** joint positions—reusing `image_hidden_states` from the first pass so SigLIP runs once per batch—so the policy learns to stop from visual completion rather than memorizing end-of-demo arm poses (`done_grad_scale=0.1`).
 - **Multi-Command Sessions (`gym_robotics_custom.py`):** `HeldSetpointWrapper` eliminates Franka gravity droop, and `ArmHomeWrapper` physically releases, retreats, and returns the arm home after each command so multiple instructions can be chained in one scene.
@@ -69,7 +69,7 @@ pytest tests/
 
 | Path | Description |
 | --- | --- |
-| `vlm.py` | `VisionLanguageModel`, `LoRALinear`, `OutputHead`, `scale_grad`, checkpoint save/load |
+| `vla.py` | `VLA`, `LoRALinear`, `OutputHead`, `scale_grad`, checkpoint save/load |
 | `agent.py` | `Agent` training loop, masked action MSE + weighted done BCE, cosine policy LR, rollout/eval |
 | `gym_robotics_custom.py` | `RealTimeWrapper`, `HeldSetpointWrapper`, `VLAObservationWrapper`, `ArmHomeWrapper`, `CloseTaskWrapper` |
 | `tasks.py` | Task definitions, prompt paraphrases, held-out eval wordings, and close-task prompts |

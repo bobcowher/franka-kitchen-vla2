@@ -15,7 +15,7 @@ parser.add_argument("--checkpoint", default="checkpoints/smolvlm2.pth")
 args = parser.parse_args()
 
 agent = Agent(eval=True)
-agent.vlm.load_the_model(args.checkpoint)
+agent.vla.load_the_model(args.checkpoint)
 
 env = make_session_env("human", agent.image_size)
 obs, _ = env.reset()
