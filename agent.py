@@ -35,13 +35,6 @@ def masked_mse(pred, target, mask):
 
 class Agent:
 
-    # Franka Panda has 7 arm joints and 2 finger joints (9 joint positions and 9 velocity actions).
-    n_arm_joints = 7
-    n_gripper_joints = 2
-    n_joints = n_arm_joints + n_gripper_joints
-
-    eval_tasks = ["microwave", "hinge cabinet", "top burner"]
-
     def __init__(self, eval=False, data_path="dataset",
                  learning_rate=0.0001,
                  gripper_weight=0.125,
@@ -59,6 +52,12 @@ class Agent:
                  done_grad_scale=0.1,
                  joint_offset_deg=3.0,
                  finger_offset_mm=1.0):
+        # Franka Panda has 7 arm joints and 2 finger joints (9 joint positions and 9 velocity actions).
+        self.n_arm_joints = 7
+        self.n_gripper_joints = 2
+        self.n_joints = self.n_arm_joints + self.n_gripper_joints
+        self.eval_tasks = ["microwave", "hinge cabinet", "top burner"]
+
         # Relative weight of the gripper actions vs the arm joints in the MSE action loss.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
