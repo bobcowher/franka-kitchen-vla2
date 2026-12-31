@@ -12,7 +12,7 @@ def scale_grad(x, scale):
     return x.detach() + scale * (x - x.detach())
 
 
-class VisionLanguageModel:
+class VLA:
 
     # The linear layers LoRA wraps: every attention and MLP projection across text, vision, and connector.
     text_lora_targets = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")

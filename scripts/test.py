@@ -21,7 +21,7 @@ if task not in valid_tasks:
     sys.exit(f"unknown task {args.task!r}; valid tasks:\n  " + "\n  ".join(valid_tasks))
 
 agent = Agent(eval=True)
-agent.vlm.load_the_model(args.checkpoint)
+agent.vla.load_the_model(args.checkpoint)
 
 render_mode = "rgb_array" if args.headless else "human"
 print(f"{task}: {agent.test(task, render_mode=render_mode)}")

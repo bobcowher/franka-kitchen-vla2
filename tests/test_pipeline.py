@@ -18,7 +18,7 @@ from franka_kitchen_data.dataset import DatasetShard
 import agent as agent_mod
 from agent import Agent
 from tasks import TASKS
-from vlm import scale_grad
+from vla import scale_grad
 
 STEPS = 12
 DONE_STEPS = 3
@@ -101,12 +101,12 @@ def test_dataset_loads_v2_shards_and_sets_joint_bounds(agent):
     assert (~agent.dataset.action_ok_memory[:agent.dataset.mem_ctr]).sum() == 2 * (DONE_STEPS + 1)
 
     low, high = agent.dataset.joint_bounds()
-    torch.testing.assert_close(agent.vlm.joint_min.cpu(), torch.as_tensor(low, dtype=torch.float32))
-    torch.testing.assert_close(agent.vlm.joint_max.cpu(), torch.as_tensor(high, dtype=torch.float32))
+    torch.testing.assert_close(agent.vla.joint_min.cpu(), torch.as_tensor(low, dtype=torch.float32))
+    torch.testing.assert_close(agent.vla.joint_max.cpu(), torch.as_tensor(high, dtype=torch.float32))
 
     eval_agent = Agent(eval=True)
     assert eval_agent.dataset.mem_size == 1
-    assert eval_agent.vlm.joint_min is None and eval_agent.vlm.joint_max is None
+    assert eval_agent.vla.joint_min is None and eval_agent.vla.joint_max is None
 
 
 def test_lora_trains_text_vision_connector_and_done_head(agent):
@@ -116,7 +116,7 @@ def test_lora_trains_text_vision_connector_and_done_head(agent):
 
     in_policy_opt = {id(p) for p in agent.optimizer.param_groups[0]["params"]}
     ups = {
-        n: p for n, p in agent.vlm.model.named_parameters()
+        n: p for n, p in agent.vla.model.named_parameters()
         if n.endswith("up.weight") and p.requires_grad
     }
     vision_ups = {n: p for n, p in ups.items() if n.startswith(("model.vision_model.", "model.connector."))}
@@ -126,32 +126,32 @@ def test_lora_trains_text_vision_connector_and_done_head(agent):
     for name, param in ups.items():
         assert param.grad is not None and param.grad.abs().sum() > 0 and id(param) in in_policy_opt, name
 
-    assert agent.vlm.model.done_head.output.weight.grad.abs().sum() > 0
+    assert agent.vla.model.done_head.output.weight.grad.abs().sum() > 0
     agent.optimizer.zero_grad()
 
 
 def test_image_hidden_states_reuse_matches_two_pass_and_is_joint_invariant(agent):
-    vlm = agent.vlm
+    vla = agent.vla
     rng = np.random.default_rng(1)
     images = [rng.integers(0, 256, (frames.VLM_SIZE, frames.VLM_SIZE, 3), dtype=np.uint8) for _ in range(2)]
     prompts = [TASKS["microwave"], TASKS["top burner"]]
-    joints = torch.zeros(2, 9, device=vlm.device)
+    joints = torch.zeros(2, 9, device=vla.device)
 
-    # Reused vision pass (VLM.forward)
-    vlm.model.zero_grad()
-    a1, d1 = vlm.forward(images, prompts, joints)
+    # Reused vision pass (VLA.forward)
+    vla.model.zero_grad()
+    a1, d1 = vla.forward(images, prompts, joints)
     (a1.pow(2).mean() + d1.pow(2).mean()).backward()
-    g1 = {n: p.grad.detach().clone() for n, p in vlm.model.named_parameters() if p.requires_grad}
+    g1 = {n: p.grad.detach().clone() for n, p in vla.model.named_parameters() if p.requires_grad}
 
     # Separate vision passes
-    vlm.model.zero_grad()
-    out_a = vlm._backbone(images, vlm._add_joint_state(prompts, joints))
-    a2 = out_a.logits[:, -1, :].float().view(2, vlm.chunk_size, vlm.num_actions)
-    feat_d = vlm._backbone(images, prompts).hidden_states[-1][:, -1, :]
-    d2 = vlm.model.done_head(scale_grad(feat_d, vlm.done_grad_scale)).squeeze(-1)
+    vla.model.zero_grad()
+    out_a = vla._backbone(images, vla._add_joint_state(prompts, joints))
+    a2 = out_a.logits[:, -1, :].float().view(2, vla.chunk_size, vla.num_actions)
+    feat_d = vla._backbone(images, prompts).hidden_states[-1][:, -1, :]
+    d2 = vla.model.done_head(scale_grad(feat_d, vla.done_grad_scale)).squeeze(-1)
     (a2.pow(2).mean() + d2.pow(2).mean()).backward()
-    g2 = {n: p.grad.detach().clone() for n, p in vlm.model.named_parameters() if p.requires_grad}
-    vlm.model.zero_grad()
+    g2 = {n: p.grad.detach().clone() for n, p in vla.model.named_parameters() if p.requires_grad}
+    vla.model.zero_grad()
 
     torch.testing.assert_close(a1, a2, atol=0.0, rtol=0.0)
     torch.testing.assert_close(d1, d2, atol=0.0, rtol=0.0)
@@ -160,8 +160,8 @@ def test_image_hidden_states_reuse_matches_two_pass_and_is_joint_invariant(agent
 
     # Done must stay invariant when joints change, while actions respond.
     with torch.no_grad():
-        a_j0, d_j0 = vlm.forward(images, prompts, joints)
-        a_j1, d_j1 = vlm.forward(images, prompts, joints + 0.5)
+        a_j0, d_j0 = vla.forward(images, prompts, joints)
+        a_j1, d_j1 = vla.forward(images, prompts, joints + 0.5)
     torch.testing.assert_close(d_j0, d_j1, atol=0.0, rtol=0.0)
     assert (a_j0 - a_j1).abs().max().item() > 0.0
 
@@ -174,20 +174,20 @@ def test_checkpoint_save_and_load_roundtrip(shards, tmp_path):
     }
     trained = Agent(data_path=shards)
     with torch.no_grad():
-        for name, param in trained.vlm.model.named_parameters():
+        for name, param in trained.vla.model.named_parameters():
             if name.endswith("up.weight"):
                 param.normal_(std=0.01)
     images, joint_pos = trained.process_observation(obs)
-    expected_actions, expected_done = trained.vlm.predict(images, [TASKS["microwave"]], joint_pos)
+    expected_actions, expected_done = trained.vla.predict(images, [TASKS["microwave"]], joint_pos)
 
     ckpt = str(tmp_path / "roundtrip.pth")
-    trained.vlm.save_the_model(ckpt)
+    trained.vla.save_the_model(ckpt)
 
     reloaded = Agent(eval=True)
-    reloaded.vlm.load_the_model(ckpt)
-    torch.testing.assert_close(reloaded.vlm.joint_min, trained.vlm.joint_min)
-    torch.testing.assert_close(reloaded.vlm.joint_max, trained.vlm.joint_max)
-    actions, done = reloaded.vlm.predict(images, [TASKS["microwave"]], joint_pos)
+    reloaded.vla.load_the_model(ckpt)
+    torch.testing.assert_close(reloaded.vla.joint_min, trained.vla.joint_min)
+    torch.testing.assert_close(reloaded.vla.joint_max, trained.vla.joint_max)
+    actions, done = reloaded.vla.predict(images, [TASKS["microwave"]], joint_pos)
     torch.testing.assert_close(actions, expected_actions)
     torch.testing.assert_close(done, expected_done)
 
@@ -199,7 +199,7 @@ def test_policy_lr_decays_while_done_lr_stays_constant(agent, monkeypatch):
         seen_lrs.append((agent.optimizer.param_groups[0]["lr"], agent.optimizer.param_groups[1]["lr"]))
         or np.zeros(4)
     ))
-    monkeypatch.setattr(agent.vlm, "save_the_model", lambda *a, **kw: None)
+    monkeypatch.setattr(agent.vla, "save_the_model", lambda *a, **kw: None)
     monkeypatch.setattr(agent, "eval", lambda *a, **kw: None)
     monkeypatch.setattr(agent, "warmup_steps", 2)
 
@@ -218,7 +218,7 @@ def test_rollout_and_run_command_stop_rules(agent, monkeypatch):
     _, fired, _, _ = agent.run_command(env, env.obs(), TASKS["microwave"])
     assert not fired and env.home_calls == 1
     assert len(env.actions) == 6 + 2  # 6 rollout steps + 1 home action + 1 final zero hold
-    assert agent.vlm.model.training
+    assert agent.vla.model.training
 
     # 2. Immediate stop on done_patience consecutive replans
     monkeypatch.setattr(agent, "done_threshold", 0.0)
@@ -227,4 +227,4 @@ def test_rollout_and_run_command_stop_rules(agent, monkeypatch):
     expected_rollout_steps = (agent.done_patience - 1) * agent.execute_steps
     assert fired2 and env2.home_calls == 1
     assert len(env2.actions) == expected_rollout_steps + 2
-    assert agent.vlm.model.training
+    assert agent.vla.model.training
